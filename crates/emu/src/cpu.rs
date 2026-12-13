@@ -259,7 +259,7 @@ mod tests {
         for (k, w) in prog.iter().enumerate() {
             ram[4 * k..4 * k + 4].copy_from_slice(&w.to_le_bytes());
         }
-        let afe = Afe::new(Subject::default(), DeviceModel::ideal(), 0);
+        let afe = Afe::new(Subject::default(), DeviceModel::ideal(), 0, &crate::tissue::Truth::Diffusion);
         let mut soc = Soc::new(ram, afe, [0; map::NVM_WORDS]);
         let mut cpu = Cpu::new(map::RAM_BASE);
         while cpu.step(&mut soc).is_ok() {}

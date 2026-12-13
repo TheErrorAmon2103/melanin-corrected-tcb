@@ -1,9 +1,10 @@
 //! Population experiments on the emulated meter.
 //!
 //! ```text
-//! tcb-sweep calibrate [--n N] [--out cal/factory.cal] [--seed S] [--k vary|K]
+//! tcb-sweep calibrate [--n N] [--out cal/factory.cal] [--seed S] [--k vary|K] [--truth diffusion|mc]
 //!     Factory calibration on LIGHT-SKINNED virtual babies only.
 //! tcb-sweep evaluate  [--n N_PER_GROUP] [--cal cal/factory.cal] [--csv results/sweep.csv] [--seed S] [--k vary|K]
+//!                     [--truth diffusion|mc]
 //!     Error of algorithms A, B, C per skin-tone group.
 //! ```
 //! Every virtual baby is a full boot of the RISC-V firmware in the emulator.
@@ -14,7 +15,7 @@ use tcb_core::fit::fit_spectrum;
 use tcb_core::hw::res;
 use tcb_emu::rng::Rng;
 use tcb_emu::soc::DeviceModel;
-use tcb_emu::tissue::Subject;
+use tcb_emu::tissue::{Subject, Truth};
 use tcb_emu::{elf, load_calibration, run, save_calibration, RunConfig, RunOutput, DEFAULT_FIRMWARE};
 
 /// Melanosome volume-fraction bands. Ranges follow Jacques' skin-optics
@@ -59,7 +60,7 @@ struct Job {
     seed: u64,
 }
 
-fn run_all(image: &elf::Image, jobs: &[Job], cal: Option<Calibration>) -> Vec<RunOutput> {
+fn run_all(image: &elf::Image, jobs: &[Job], cal: Option<Calibration>, truth: &Truth) -> Vec<RunOutput> {
     let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1);
     let next = AtomicUsize::new(0);
     let done = AtomicUsize::new(0);
@@ -76,6 +77,7 @@ fn run_all(image: &elf::Image, jobs: &[Job], cal: Option<Calibration>) -> Vec<Ru
                 let device = DeviceModel::random(&mut Rng::new(j.seed ^ 0xDE11CE));
                 let r = run(image, &RunConfig {
                     subject: j.subject,
+                    truth: truth.clone(),
                     device,
                     noise_seed: j.seed,
                     calibration: cal,
@@ -136,14 +138,15 @@ fn parse_args(defaults: &[(&str, &str)]) -> std::collections::HashMap<String, St
 }
 
 fn calibrate() {
-    let a = parse_args(&[("n", "300"), ("out", "cal/factory.cal"), ("seed", "1000"), ("fw", DEFAULT_FIRMWARE), ("k", "vary")]);
+    let a = parse_args(&[("n", "300"), ("out", "cal/factory.cal"), ("seed", "1000"), ("fw", DEFAULT_FIRMWARE), ("k", "vary"), ("truth", "diffusion")]);
     let fixed_k = parse_k(&a["k"]);
+    let truth = tcb_emu::parse_truth(&a["truth"]).unwrap_or_else(|e| panic!("{e}"));
     let n: usize = a["n"].parse().unwrap();
     let image = elf::load_file(&a["fw"]).unwrap_or_else(|e| panic!("{e}"));
     let mut rng = Rng::new(a["seed"].parse().unwrap());
     let jobs: Vec<Job> = (0..n).map(|i| Job { group: 0, subject: sample(&mut rng, (GROUPS[0].1, GROUPS[0].2), fixed_k), seed: 10_000 + i as u64 }).collect();
     eprintln!("factory calibration on {n} light-skinned virtual babies (melanosome {}–{})", GROUPS[0].1, GROUPS[0].2);
-    let outs = run_all(&image, &jobs, None);
+    let outs = run_all(&image, &jobs, None, &truth);
 
     let mut x = [Vec::new(), Vec::new(), Vec::new()];
     let mut y = [Vec::new(), Vec::new(), Vec::new()];
@@ -156,8 +159,8 @@ fn calibrate() {
         }
     }
     let cal = Calibration { a: linfit(&x[0], &y[0]), b: linfit(&x[1], &y[1]), c: linfit(&x[2], &y[2]) };
-    let header = format!("factory calibration: {n} light-skinned virtual babies, seed {}; valid readings used A/B/C = {}/{}/{}",
-        a["seed"], y[0].len(), y[1].len(), y[2].len());
+    let header = format!("factory calibration ({} truth): {n} light-skinned virtual babies, seed {}; valid readings used A/B/C = {}/{}/{}",
+        truth.name(), a["seed"], y[0].len(), y[1].len(), y[2].len());
     if let Some(dir) = std::path::Path::new(&a["out"]).parent() {
         std::fs::create_dir_all(dir).ok();
     }
@@ -177,8 +180,9 @@ fn stats(err: &[f64]) -> (f64, f64, f64) {
 }
 
 fn evaluate() {
-    let a = parse_args(&[("n", "200"), ("cal", "cal/factory.cal"), ("csv", "results/sweep.csv"), ("seed", "2000"), ("fw", DEFAULT_FIRMWARE), ("k", "vary")]);
+    let a = parse_args(&[("n", "200"), ("cal", "cal/factory.cal"), ("csv", "results/sweep.csv"), ("seed", "2000"), ("fw", DEFAULT_FIRMWARE), ("k", "vary"), ("truth", "diffusion")]);
     let fixed_k = parse_k(&a["k"]);
+    let truth = tcb_emu::parse_truth(&a["truth"]).unwrap_or_else(|e| panic!("{e}"));
     let n: usize = a["n"].parse().unwrap();
     let image = elf::load_file(&a["fw"]).unwrap_or_else(|e| panic!("{e}"));
     let cal = load_calibration(&a["cal"]).unwrap_or_else(|e| panic!("{e} (run `tcb-sweep calibrate` first)"));
@@ -191,7 +195,7 @@ fn evaluate() {
     }
     eprintln!("evaluating {} virtual babies ({n} per skin-tone group)", jobs.len());
     let t0 = std::time::Instant::now();
-    let outs = run_all(&image, &jobs, Some(cal));
+    let outs = run_all(&image, &jobs, Some(cal), &truth);
     let secs = t0.elapsed().as_secs_f64();
 
     // CSV
@@ -249,12 +253,12 @@ fn evaluate() {
     println!("wrote {}", a["csv"]);
 
     let summary = format!(
-        "# Sweep summary\n\nGenerated by `tcb-sweep evaluate --n {n} --seed {} --k {}` with calibration `{}`.\n\
+        "# Sweep summary\n\nGenerated by `tcb-sweep evaluate --n {n} --seed {} --k {} --truth {}` with calibration `{}`.\n\
 Error = device reading − true TSB (mg/dL), over runs where the algorithm gave a reading. \">3\" = share with |error| > 3 mg/dL; \"none\" = share with no reading.\n\n{md}\n\
 runs: {}, crashed: {crashed}, fit flagged: {fit_failed}, ADC saturated: {saturated}, weak channel dropped: {low_signal}  \n\
 firmware/host lock-step max |diff|: {max_lock:.2e} µmol/L  \n\
 median spectral-fit time on the emulated MCU: {} cycles ({median_ms:.0} ms at 64 MHz, assumed cycle model)\n",
-        a["seed"], a["k"], a["cal"], outs.len(), sorted[sorted.len() / 2]);
+        a["seed"], a["k"], truth.name(), a["cal"], outs.len(), sorted[sorted.len() / 2]);
     let md_path = std::path::Path::new(&a["csv"]).with_file_name("summary.md");
     std::fs::write(&md_path, summary).expect("write summary");
     println!("wrote {}", md_path.display());
@@ -265,7 +269,7 @@ fn main() {
         Some("calibrate") => calibrate(),
         Some("evaluate") => evaluate(),
         _ => {
-            eprintln!("usage: tcb-sweep calibrate [--n N] [--out PATH] [--seed S] [--k vary|K]\n       tcb-sweep evaluate [--n N_PER_GROUP] [--cal PATH] [--csv PATH] [--seed S] [--k vary|K]");
+            eprintln!("usage: tcb-sweep calibrate [--n N] [--out PATH] [--seed S] [--k vary|K] [--truth diffusion|mc]\n       tcb-sweep evaluate [--n N_PER_GROUP] [--cal PATH] [--csv PATH] [--seed S] [--k vary|K] [--truth diffusion|mc]");
             std::process::exit(2);
         }
     }

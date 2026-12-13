@@ -4,7 +4,7 @@
 //! and on the host (emulator truth model, tests, lock-step checks).
 //!
 //! * [`hw`]      – hardware description and memory map (single source of truth)
-//! * [`spectra`] – chromophore absorption spectra (APPROXIMATE tables, see module docs)
+//! * [`spectra`] – chromophore absorption spectra (OMLC data + Jacques power laws)
 //! * [`optics`]  – two-layer skin reflectance model (diffusion theory)
 //! * [`fit`]     – Levenberg–Marquardt spectral inversion
 //! * [`algo`]    – the three bilirubin algorithms compared by this project
@@ -18,6 +18,7 @@ pub mod fit;
 pub mod hw;
 pub mod optics;
 pub mod spectra;
+pub mod spectra_data;
 
 /// Thin wrappers so every float op goes through `libm` (identical on host and target).
 pub(crate) mod m {

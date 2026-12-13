@@ -15,6 +15,7 @@ fn firmware() -> elf::Image {
 fn measure(subject: Subject) -> tcb_emu::RunOutput {
     run(&firmware(), &RunConfig {
         subject,
+        truth: tcb_emu::tissue::Truth::Diffusion,
         device: DeviceModel::random(&mut Rng::new(7)),
         noise_seed: 7,
         calibration: None,

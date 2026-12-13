@@ -4,6 +4,7 @@
 //! tcb-emu [--fw PATH] [--cal PATH] [--melanin F] [--tsb MG_DL] [--t-epi MM]
 //!         [--blood F] [--so2 F] [--scat MM^-1] [--scat-power B] [--path-near P]
 //!         [--path-far P] [--k K] [--seed N] [--ideal] [--quiet] [--no-cal]
+//!         [--truth diffusion|mc]
 //! ```
 
 use tcb_core::hw::{res, CORE_HZ};
@@ -15,18 +16,20 @@ fn usage() -> ! {
     eprintln!(
         "usage: tcb-emu [--fw PATH] [--cal PATH] [--melanin F(0.01-0.43)] [--tsb MG_DL] \
 [--t-epi MM] [--blood F] [--so2 F] [--scat MM^-1] [--scat-power B] [--path-near P] [--path-far P] [--k K] \
-[--seed N] [--ideal] [--quiet] [--no-cal]"
+[--seed N] [--ideal] [--quiet] [--no-cal] [--truth diffusion|mc]"
     );
     std::process::exit(2)
 }
 
 fn main() {
     let mut fw = DEFAULT_FIRMWARE.to_string();
-    let mut cal_path: Option<String> = Some("cal/factory.cal".into());
+    // Default: the factory calibration made by `make sweep` for the chosen truth model.
+    let mut cal_path: Option<Option<String>> = None;
     let mut s = Subject::default();
     let mut seed = 1u64;
     let mut ideal = false;
     let mut quiet = false;
+    let mut truth_name = "diffusion".to_string();
 
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
@@ -34,8 +37,8 @@ fn main() {
         let num = |v: String| v.parse::<f32>().unwrap_or_else(|_| usage());
         match a.as_str() {
             "--fw" => fw = val(),
-            "--cal" => cal_path = Some(val()),
-            "--no-cal" => cal_path = None,
+            "--cal" => cal_path = Some(Some(val())),
+            "--no-cal" => cal_path = Some(None),
             "--melanin" => s.f_mel = num(val()),
             "--tsb" => s.tsb_mg_dl = num(val()),
             "--t-epi" => s.t_epi_mm = num(val()),
@@ -49,6 +52,7 @@ fn main() {
             "--seed" => seed = val().parse().unwrap_or_else(|_| usage()),
             "--ideal" => ideal = true,
             "--quiet" => quiet = true,
+            "--truth" => truth_name = val(),
             _ => usage(),
         }
     }
@@ -57,23 +61,29 @@ fn main() {
         eprintln!("error: {e}");
         std::process::exit(1)
     });
+    let cal_path = cal_path.unwrap_or_else(|| Some(format!("results/{}/factory.cal", if truth_name == "mc" { "mc" } else { "diffusion" })));
     let calibration = match &cal_path {
         Some(p) if std::path::Path::new(p).exists() => Some(load_calibration(p).unwrap_or_else(|e| {
             eprintln!("error: {e}");
             std::process::exit(1)
         })),
         Some(p) => {
-            eprintln!("note: {p} not found, running without factory calibration (run `tcb-sweep calibrate`)");
+            eprintln!("note: {p} not found, running without factory calibration (run `make sweep`)");
             None
         }
         None => None,
     };
     let device = if ideal { DeviceModel::ideal() } else { DeviceModel::random(&mut Rng::new(seed ^ 0xD5)) };
 
+    let truth = tcb_emu::parse_truth(&truth_name).unwrap_or_else(|e| {
+        eprintln!("error: {e}");
+        std::process::exit(2)
+    });
+    println!("== truth optics: {}", truth.name());
     println!("== virtual baby: melanosome fraction {:.3}, epidermis {:.3} mm, TSB {:.1} mg/dL (tissue {:.1} umol/L)",
         s.f_mel, s.t_epi_mm, s.tsb_mg_dl, s.tissue_bili_um());
     println!("== booting firmware {fw}\n");
-    let out = run(&image, &RunConfig { subject: s, device, noise_seed: seed, calibration, echo_uart: !quiet, max_instructions: 2_000_000_000 });
+    let out = run(&image, &RunConfig { subject: s, truth, device, noise_seed: seed, calibration, echo_uart: !quiet, max_instructions: 2_000_000_000 });
 
     println!("\n== exit {:?} after {} instructions / {} cycles ({:.1} ms @ {} MHz), {} ADC conversions",
         out.exit, out.instret, out.cycles, out.cycles as f64 / CORE_HZ as f64 * 1e3, CORE_HZ / 1_000_000, out.conversions);

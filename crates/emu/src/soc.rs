@@ -1,7 +1,7 @@
 //! The virtual system-on-chip: RAM + UART + SYSCON + optical AFE + NVM + result mailbox.
 
 use crate::rng::Rng;
-use crate::tissue::{reference_truth, Subject};
+use crate::tissue::{reference_truth, Subject, Truth};
 use tcb_core::hw::{map, ADC_FULL_SCALE, AFE_GAINS, N_DET, N_LED};
 
 /// AFE conversion time in core cycles (100 µs at 64 MHz, ASSUMED).
@@ -59,18 +59,20 @@ pub struct Afe {
     device: DeviceModel,
     /// Cached noiseless reflectance per (led, det) for the skin.
     skin_r: [[f64; N_DET]; N_LED],
+    ref_r: [f64; N_DET],
     rng: Rng,
 }
 
 impl Afe {
-    pub fn new(subject: Subject, device: DeviceModel, noise_seed: u64) -> Self {
+    pub fn new(subject: Subject, device: DeviceModel, noise_seed: u64, truth: &Truth) -> Self {
         let mut skin_r = [[0.0; N_DET]; N_LED];
         for (led, row) in skin_r.iter_mut().enumerate() {
             for (det, r) in row.iter_mut().enumerate() {
-                *r = subject.reflectance(led, det);
+                *r = truth.skin(&subject, led, det);
             }
         }
-        Afe { led: 0, det: 0, mode: 0, gain: 0, ready_at: 0, data: 0, conversions: 0, subject, device, skin_r, rng: Rng::new(noise_seed) }
+        let ref_r = core::array::from_fn(|det| truth.reference(det));
+        Afe { led: 0, det: 0, mode: 0, gain: 0, ready_at: 0, data: 0, conversions: 0, subject, device, skin_r, ref_r, rng: Rng::new(noise_seed) }
     }
 
     pub fn subject(&self) -> &Subject {
@@ -81,7 +83,7 @@ impl Afe {
         let (led, det) = ((self.led as usize).min(N_LED - 1), (self.det as usize).min(N_DET - 1));
         let reflect = match self.mode {
             map::AFE_MODE_SKIN => self.skin_r[led][det],
-            map::AFE_MODE_REF => reference_truth(det),
+            map::AFE_MODE_REF => self.ref_r[det],
             _ => 0.0,
         };
         let signal = self.device.gain[led][det] * self.device.pga[(self.gain as usize).min(3)] * reflect;

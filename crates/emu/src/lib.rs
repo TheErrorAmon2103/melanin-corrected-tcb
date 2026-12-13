@@ -3,11 +3,13 @@
 //!
 //! ```text
 //!  firmware ELF ──► Cpu (RV32IM) ◄──► Soc bus ──► UART / SYSCON / NVM / RESULT
-//!                                           └──► AFE ──► tissue::Subject (truth optics + noise)
+//!                                           └──► AFE ──► tissue::Truth (diffusion or Monte Carlo skin) + noise
 //! ```
 
 pub mod cpu;
 pub mod elf;
+pub mod mc;
+pub mod mc_skin;
 pub mod rng;
 pub mod soc;
 pub mod tissue;
@@ -16,13 +18,28 @@ use cpu::{Cpu, Trap};
 use soc::{Afe, DeviceModel, Soc};
 use tcb_core::algo::{Calibration, Linear};
 use tcb_core::hw::{map, res, N_CH};
-use tissue::Subject;
+use tissue::{Subject, Truth};
+
+/// Load the cached MC skin library (building it on first use, several minutes).
+pub fn mc_truth() -> Truth {
+    let lib = mc_skin::SkinLibrary::load_or_build(std::path::Path::new(mc_skin::DEFAULT_LIBRARY), mc_skin::DEFAULT_PHOTONS);
+    Truth::MonteCarlo(std::sync::Arc::new(lib))
+}
+
+pub fn parse_truth(name: &str) -> Result<Truth, String> {
+    match name {
+        "diffusion" => Ok(Truth::Diffusion),
+        "mc" | "monte-carlo" => Ok(mc_truth()),
+        _ => Err(format!("unknown truth model {name:?} (use diffusion or mc)")),
+    }
+}
 
 /// Default firmware location (after `cargo build --release` in `firmware/`).
 pub const DEFAULT_FIRMWARE: &str = "firmware/target/riscv32im-unknown-none-elf/release/tcb-firmware";
 
 pub struct RunConfig {
     pub subject: Subject,
+    pub truth: Truth,
     pub device: DeviceModel,
     pub noise_seed: u64,
     pub calibration: Option<Calibration>,
@@ -57,7 +74,7 @@ impl RunOutput {
 
 /// Boot the firmware on a fresh SoC and run until it stops.
 pub fn run(image: &elf::Image, cfg: &RunConfig) -> RunOutput {
-    let afe = Afe::new(cfg.subject, cfg.device.clone(), cfg.noise_seed);
+    let afe = Afe::new(cfg.subject, cfg.device.clone(), cfg.noise_seed, &cfg.truth);
     let nvm = cfg.calibration.map(|c| c.to_nvm()).unwrap_or([0xffff_ffff; map::NVM_WORDS]);
     let mut soc = Soc::new(image.ram.clone(), afe, nvm);
     soc.echo_uart = cfg.echo_uart;

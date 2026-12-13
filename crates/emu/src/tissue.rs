@@ -80,6 +80,42 @@ impl Subject {
     }
 }
 
+/// Which optics model the emulated AFE uses as ground truth.
+#[derive(Clone)]
+pub enum Truth {
+    /// Diffusion-theory two-layer model below (same family as the firmware's
+    /// model, plus the deliberate nuisances listed in the module docs).
+    Diffusion,
+    /// Three-layer Monte Carlo skin ([`crate::mc_skin`]). The path factors
+    /// in [`Subject::path`] are ignored: the geometry is simulated directly.
+    MonteCarlo(std::sync::Arc<crate::mc_skin::SkinLibrary>),
+}
+
+impl Truth {
+    pub fn name(&self) -> &'static str {
+        match self {
+            Truth::Diffusion => "diffusion",
+            Truth::MonteCarlo(_) => "monte-carlo",
+        }
+    }
+
+    /// Skin reflectance through LED `led` at detector `det`, mm⁻².
+    pub fn skin(&self, s: &Subject, led: usize, det: usize) -> f64 {
+        match self {
+            Truth::Diffusion => s.reflectance(led, det),
+            Truth::MonteCarlo(lib) => crate::mc_skin::subject_reflectance(lib, s, led, det),
+        }
+    }
+
+    /// Reference-cap reflectance at detector `det`, mm⁻².
+    pub fn reference(&self, det: usize) -> f64 {
+        match self {
+            Truth::Diffusion => reference_truth(det),
+            Truth::MonteCarlo(lib) => lib.reference[det],
+        }
+    }
+}
+
 /// Reference-cap reflectance (spectrally flat, so bandwidth has no effect).
 pub fn reference_truth(det: usize) -> f64 {
     farrell(RHO_MM[det], REF_MUA, REF_MUSP) as f64
