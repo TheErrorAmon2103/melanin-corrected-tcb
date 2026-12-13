@@ -1,0 +1,8 @@
+[package]
+name = "tcb-emu"
+version = "0.1.0"
+edition = "2021"
+description = "RV32IM emulator of the TcB meter SoC with a simulated newborn-skin optical front end"
+
+[dependencies]
+tcb-core = { path = "../tcb-core" }

@@ -1,0 +1,7 @@
+[workspace]
+resolver = "2"
+members = ["crates/tcb-core", "crates/emu"]
+exclude = ["firmware"]
+
+[profile.release]
+debug = false

@@ -1,98 +1,176 @@
-# Melanin-Corrected Transcutaneous Bilirubinometer (TcB)
+# Melanin-Corrected TcB: a virtual bilirubinometer
 
-A low-cost transcutaneous bilirubin meter designed to work just as accurately on dark skin as on light skin.
+A software-only transcutaneous bilirubin (TcB) meter for newborn jaundice
+screening, built so it can be tested for **skin-tone bias** before any hardware
+exists.
 
-> **Status:** concept and literature review. No hardware or code yet.
+Real firmware runs on an emulated RISC-V microcontroller. The microcontroller's
+light-sensing front end looks at a *simulated newborn*. You can boot the
+firmware on thousands of virtual babies with light to very dark skin and see
+how far each algorithm's reading is from the true serum bilirubin.
 
----
+> **Status: simulation study.** Every number below comes from simulated optics,
+> using approximate spectra and assumed tissue parameters. It shows how the
+> algorithms behave, not how accurate a real device would be.
+> See [Limitations](#limitations).
+> Background and literature: [docs/background.md](docs/background.md).
 
-## The problem
+```text
+                ┌──────────────── emulator (host, Rust) ────────────────┐
+ firmware ELF ─►│ RV32IM CPU ◄─► SoC bus ─► UART · SYSCON · NVM · RESULT │
+ (no_std Rust,  │                      └──► optical AFE ──► virtual baby │
+  soft-float)   │                           LEDs, PGA, 22-bit ADC,       │
+                │                           noise, unit-to-unit spread   │
+                └────────────────────────────────────────────────────────┘
+```
 
-Newborn jaundice is screened with transcutaneous bilirubin (TcB) meters, which shine light on the skin and read what comes back. These meters are known to be less accurate on darker skin.
+## Quick start
 
-### The bias exists, but its direction isn't fixed
+Needs Rust and the RV32IM target:
 
-- In older clinical data on the JM-103, TcB was off from serum bilirubin by ≥3 mg/dL in **2% of white infants vs 17.4% of Black infants**, and TcB always read *higher* than serum in those Black infants.
-  [Am Fam Physician 2005;71(5):976-978](https://www.aafp.org/afp/2005/0301/p976a.html)
-- A 2024 controlled phantom study found the **opposite**: darker mimicked skin and higher bilirubin both made TcB read *lower*. The authors note that earlier studies reported both over- and underestimation as pigmentation increases.
-  [Pediatric Research, 2024](https://www.nature.com/articles/s41390-024-03081-y)
-- **Underestimation is the dangerous direction**, because a jaundiced baby gets missed.
-- So the bias isn't a fixed offset you can subtract. It changes with bilirubin level and with the device.
+```bash
+rustup target add riscv32im-unknown-none-elf
+```
 
-### Root causes
+```bash
+make test
+```
 
-1. **Two wavelengths can't separate three absorbers.** Common meters measure near bilirubin's ~450 nm peak and use ~550 nm to correct for hemoglobin. That gives two measurements for three unknowns (bilirubin, hemoglobin, melanin). Melanin absorbs strongly in the blue, right on top of bilirubin's peak.
-2. **Skin layers and scattering.** In phantoms, realistic changes in bone depth and scattering shifted readings by up to **72 µmol/L**, far beyond the specified ±25.5 µmol/L.
-   [PMC6768284](https://pmc.ncbi.nlm.nih.gov/articles/PMC6768284)
-3. **Very little ground-truth data for dark-skinned newborns.** Picterus is running trials in Uganda specifically to gather high-melanin, wide-bilirubin-range data.
-   [NCT05365399](https://clinicaltrials.gov/study/NCT05365399)
-4. **Ethnicity is a poor proxy for skin tone.** One study built its own neonatal color scale for this reason. This matters a lot for India's range of skin tones.
-   [Eur J Pediatr 2020](https://link.springer.com/content/pdf/10.1007/s00431-020-03885-0.pdf)
+```bash
+make run ARGS="--melanin 0.35 --tsb 18"
+```
 
----
+```bash
+make sweep
+```
 
-## What has been tried
+`make run` boots the firmware once and prints its UART output. Example
+(very dark skin, true TSB 12 mg/dL):
 
-| Approach | Idea | Limitation |
+```text
+TcB-RV v0.1  (6 LEDs x 2 detectors)
+ LED   rho  gain   signal   R [1/mm^2]
+ 450  0.8   x64     37093   9.7137e-6
+ 450  2.0   x64      1405   7.3997e-8
+ ...
+ 850  2.0   x1    1254086   3.5710e-3
+fit: melanin OD-thickness 0.0284 mm, blood 0.020, SO2 0.80, mus'500 2.98/mm, near/far path 1.11
+fit: tissue bilirubin 24.2 umol/L, rms 0.0426, 45 iters, ...
+```
+
+`tcb-emu --help`-style options: `--melanin` (melanosome volume fraction, 0.013–0.43),
+`--tsb`, `--t-epi`, `--blood`, `--so2`, `--scat`, `--scat-power`, `--path-near`,
+`--path-far`, `--k`, `--seed`, `--ideal` (noise-free device), `--no-cal`.
+
+## What is in the box
+
+| Path | What |
+|---|---|
+| `crates/tcb-core` | `no_std` library shared by firmware and host: memory map, spectra, optics model, Levenberg–Marquardt fit, algorithms |
+| `firmware/` | Bare-metal RV32IM firmware: drivers, auto-gain acquisition, calibration, report |
+| `crates/emu` | RV32IM interpreter, ELF loader, SoC peripherals, simulated-newborn optics |
+| `crates/emu/src/bin/tcb-emu.rs` | Measure one virtual baby |
+| `crates/emu/src/bin/tcb-sweep.rs` | Factory calibration and population evaluation |
+| `results/` | Sweep output (CSV + summary) |
+
+### The virtual device
+
+* **Optics:** 6 LEDs (450, 470, 500, 550, 660, 850 nm) and 2 photodiodes at
+  0.8 mm and 2.0 mm from the source.
+* **Front end:** 22-bit ADC, programmable gain ×1/×4/×16/×64, dark and white
+  reference-cap modes.
+* **Firmware sequence:** dark → reference cap → skin preview → auto-gain → skin,
+  16-sample averaging, then calibrated reflectance
+  `R = (skin − dark) / (G · (ref − dark)) · R_ref`.
+* **Weak channels:** a channel still below 200 counts at ×64 gain is dropped.
+  An algorithm that needs it reports "no reading" and does not guess.
+* **Factory calibration:** stored in emulated NVM and read at boot.
+
+### The three algorithms
+
+| | Method | Melanin handling |
 |---|---|---|
-| **Full-spectrum fitting** (e.g. BiliCheck) | Multi-wavelength reflectance; separate melanin, blood and maturity from bilirubin ([J Perinatol](https://www.nature.com/articles/7210592.pdf), [US5353790](https://patents.google.com/patent/US5353790)) | Residual skin-tone bias still found in 2024 |
-| **Diffusion-theory model** (450–600 nm) | Convert reflectance to absorption and scattering coefficients ([PMC6583349](https://pmc.ncbi.nlm.nih.gov/articles/PMC6583349)) | Single-layer skin model; melanin actually sits in a thin top layer |
-| **Sclera imaging** | Avoid skin entirely by imaging the white of the eye ([PMC7051077](https://pmc.ncbi.nlm.nih.gov/articles/PMC7051077)) | Hard to image a newborn's eye; ambient light and camera response |
-| **Smartphone + ML** | Camera image with a color-calibration card ([NTU](https://dr.ntu.edu.sg/server/api/core/bitstreams/89405b79-0db5-41cc-bc59-3ef84056f68d/content)) | Camera RGB limits; only as fair as the training data |
+| **A** | OD₄₅₀ − OD₅₅₀ at the far detector | none |
+| **B** | the same, minus the near-detector OD (dual optical path) | assumes the epidermis cancels between paths |
+| **C** | Two-layer model fit: 6 wavelengths × 2 distances, 6 parameters | fits melanin (anchored by 660/850 nm) and the near/far epidermal path ratio |
 
----
+All three map their raw output to TSB with a linear factory calibration fitted
+**on light-skinned virtual babies only**. That copies a device developed
+on a cohort without dark-skinned newborns.
 
-## Proposed approach
+Algorithm C's forward model: epidermis attenuation `exp(-2·path·OD_epi)` on top of the
+Farrell–Patterson–Wilson diffusion dipole for the dermis. Each LED is treated as
+a Gaussian spectrum and integrated by quadrature. The fit runs in `f32`
+soft-float on the MCU.
 
-Combine three ideas that, together, seem underexplored for a cheap device:
+### The virtual baby (emulator "truth")
 
-### 1. Spatially resolved reflectance
-Use 2–3 source–detector distances:
-- **Short distance** → mostly epidermis (melanin)
-- **Long distance** → reaches dermis (bilirubin)
+It uses the same spectra, plus effects the firmware does **not** model or only
+partly models:
 
-Commercial meters already have a short and a long optical path, but only feed them into the two-wavelength calculation.
+* **LED bandwidth:** the emulator integrates at 1 nm steps; the firmware uses a coarser quadrature.
+* **Epidermal thickness and melanin vary separately.** The firmware only sees their product.
+* **Near/far detector path factors differ** (1.2–1.4 near vs 1.0–1.2 far).
+* **The scattering power varies** (1.2–1.6); the firmware assumes 1.4.
+* **The tissue/serum bilirubin ratio `k` varies** between babies (0.09–0.15).
+* **Device:** shot and read noise, dark offset, ±20% per-channel gain spread,
+  ±0.5% PGA gain error.
 
-### 2. Red/NIR melanin anchor
-Measure at ~650–850 nm, where bilirubin doesn't absorb and hemoglobin absorbs little. Fit melanin's smooth absorption curve there, extrapolate it back to 450 nm, and subtract it.
+## Results
 
-### 3. Two-layer inversion, small enough for an MCU
-A thin epidermis (melanin) over a dermis (bilirubin, hemoglobin, scattering). Solve for the layer parameters on-device (embedded C / Rust).
+Run `make sweep` to produce `results/summary.md` (results table to follow).
 
-### Hardware sketch
+## Verification
 
-- **LEDs:** ~450, 470, 500, 550, 660, 850 nm
-- **Detectors:** 2–3 photodiodes at different source–detector separations
-- **Front end:** the same LED + photodiode + TIA architecture as a pulse oximeter, so it can share a platform with melanin-corrected SpO₂
+| Check | Result |
+|---|---|
+| RV32IM edge cases (div/rem by zero, overflow, `mulh*`, shifts, `x0`) | unit tests pass |
+| Firmware boots, measures, exits cleanly | e2e test passes |
+| Soft-float firmware vs native host fit, same reflectances | **bit-identical** (3 skin tones in tests; every run in sweeps) |
+| Fit on noiseless self-generated data, nuisances at prior means | bilirubin within 0.5 µmol/L (proves the solver, **not** the physics) |
+| Same, nuisances away from the priors | worst 2.78 µmol/L (≈1.4 mg/dL): weak identifiability, see below |
+| Firmware model vs emulator truth at matched parameters, nuisances off | max \|ln(truth/model)\| = 0.023 (450 nm far; LED quadrature) |
 
----
+Mistakes found and fixed while building this (kept here on purpose):
 
-## Validation plan
+1. **Wrong band averaging.** The first LED model averaged μa over each LED's spectrum.
+   The detector sums *reflectance*, which falls off exponentially with μa. At
+   450 nm the LED tail reaches the haemoglobin Soret band, so the model was off
+   by e^1.77 ≈ 6× at the far detector. It now integrates R by quadrature.
+2. **Far detector too far.** It was first at 3 mm, where blue light barely
+   returns even on light skin. It moved to 2 mm and got auto-gain.
+3. **Fit failures on dark skin.** A 5-parameter fit (no path ratio) was rejected
+   for 25% of very dark babies because its residual was too large. Adding the
+   near/far path ratio as a sixth parameter, with a prior centred on "no
+   difference", removed those failures.
 
-1. **Phantoms (no babies needed).** Layered phantoms with set melanosome fractions and bilirubin levels, following the 2024 method from the Bosschaart group (University of Twente).
-2. **Simulation.** Monte Carlo light transport in two-layer skin to generate training and test spectra across the full skin-tone range.
-3. **Clinical.** Comparison against serum bilirubin. Needs a hospital partner and ethics approval.
+## Limitations
 
----
-
-## Why it matters
-
-- Commercial TcB meters are expensive.
-- India covers the full range of skin tones and screens a very large number of newborns for jaundice.
-- A low-cost meter calibrated for skin tone has a strong case.
-
-**Hard parts:** CDSCO (India's medical device regulator) approval, and keeping calibration consistent from one unit to the next.
-
----
+* **Not a validation of the physics.** The emulator truth uses the same
+  diffusion-model family as the firmware. It cannot reveal where diffusion
+  theory itself fails, which is near the source and where μa is not ≪ μs′ in
+  the blue. A Monte Carlo truth model is the next step.
+* **Approximate spectra.** Haemoglobin and bilirubin tables are hand-transcribed
+  approximations at 10 nm. Replace them with the OMLC (Prahl) data before any
+  quantitative use.
+* **Assumed ranges.** Every parameter range (melanin, epidermis, blood,
+  scattering, path factors, `k`, noise, gains) is an assumption, not neonatal
+  data. The bias of A and B depends strongly on the path-factor assumption.
+* **Identifiability.** Bilirubin trades off against melanin, blood and the path
+  ratio. The weak priors shift it by up to ≈1.4 mg/dL even on noiseless data.
+* **Compute.** The fit takes about 2.5–4 s on a 64 MHz soft-float core
+  (rough cycle model). An MCU with an FPU would be much faster.
+* **No clinical claims.** Real accuracy needs phantoms and then a clinical study
+  against serum bilirubin.
 
 ## Next steps
 
-- [ ] Write out the two-layer model maths
-- [ ] Prior-art and patent search on spatially resolved + NIR-anchor TcB
-- [ ] Monte Carlo simulation of the forward model
-- [ ] Phantom recipe and first optical bench
-- [ ] MCU-sized inversion (embedded C / Rust)
+- [ ] Replace spectra with tabulated OMLC data
+- [ ] Monte Carlo two-layer truth model (independent of the fit model)
+- [ ] Phantom recipe, matching the Twente 2024 method, then a bench prototype
+- [ ] Hardware-FPU target (RV32IMF) and fit-time budget
+- [ ] Prior-art and patent search before choosing a license
 
 ## License
 
-TBD.
+TBD (not chosen yet, pending a patent decision).

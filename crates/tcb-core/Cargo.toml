@@ -1,0 +1,8 @@
+[package]
+name = "tcb-core"
+version = "0.1.0"
+edition = "2021"
+description = "no_std optics model, register map and bilirubin algorithms shared by the firmware and the emulator"
+
+[dependencies]
+libm = "0.2"

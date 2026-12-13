@@ -1,0 +1,18 @@
+[package]
+name = "tcb-firmware"
+version = "0.1.0"
+edition = "2021"
+description = "Bare-metal RV32IM firmware for the virtual TcB meter"
+
+[dependencies]
+tcb-core = { path = "../crates/tcb-core" }
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "abort"
+debug = false
+
+[profile.dev]
+panic = "abort"
