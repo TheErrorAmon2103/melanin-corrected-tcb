@@ -1,0 +1,8 @@
+# factory calibration (diffusion truth): 300 light-skinned virtual babies, seed 1000; valid readings used A/B/C = 300/300/300
+# TSB [mg/dL] = slope * raw_index + intercept
+a_slope = 15.395692
+a_intercept = -9.967774
+b_slope = 23.808874
+b_intercept = -3.620455
+c_slope = 0.41302153
+c_intercept = 1.6898941

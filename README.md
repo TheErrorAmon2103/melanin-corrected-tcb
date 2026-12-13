@@ -10,10 +10,12 @@ firmware on thousands of virtual babies with light to very dark skin and see
 how far each algorithm's reading is from the true serum bilirubin.
 
 > **Status: simulation study.** Every number below comes from simulated optics,
-> using approximate spectra and assumed tissue parameters. It shows how the
-> algorithms behave, not how accurate a real device would be.
+> using tabulated spectra (OMLC), a verified Monte Carlo skin model and
+> *assumed* neonatal tissue parameters. It shows how the algorithms behave,
+> not how accurate a real device would be.
 > See [Limitations](#limitations).
 > Background and literature: [docs/background.md](docs/background.md).
+> Model verification: [docs/verification.md](docs/verification.md).
 
 ```text
                 ┌──────────────── emulator (host, Rust) ────────────────┐
@@ -44,23 +46,28 @@ make run ARGS="--melanin 0.35 --tsb 18"
 make sweep
 ```
 
+```bash
+make sweep TRUTH=mc
+```
+
 `make run` boots the firmware once and prints its UART output. Example
-(very dark skin, true TSB 12 mg/dL):
+(diffusion truth, very dark skin, true TSB 12 mg/dL):
 
 ```text
 TcB-RV v0.1  (6 LEDs x 2 detectors)
  LED   rho  gain   signal   R [1/mm^2]
- 450  0.8   x64     37093   9.7137e-6
- 450  2.0   x64      1405   7.3997e-8
+ 450  0.8   x64     38805   1.0162e-5
+ 450  2.0   x64      1584   8.3457e-8
  ...
- 850  2.0   x1    1254086   3.5710e-3
-fit: melanin OD-thickness 0.0284 mm, blood 0.020, SO2 0.80, mus'500 2.98/mm, near/far path 1.11
-fit: tissue bilirubin 24.2 umol/L, rms 0.0426, 45 iters, ...
+ 850  2.0   x1    1254597   3.5725e-3
+fit: melanin OD-thickness 0.0282 mm, blood 0.020, SO2 0.79, mus'500 2.93/mm, near/far path 1.12
+fit: tissue bilirubin 25.4 umol/L, rms 0.0422, 48 iters, ...
 ```
 
 `tcb-emu --help`-style options: `--melanin` (melanosome volume fraction, 0.013–0.43),
 `--tsb`, `--t-epi`, `--blood`, `--so2`, `--scat`, `--scat-power`, `--path-near`,
-`--path-far`, `--k`, `--seed`, `--ideal` (noise-free device), `--no-cal`.
+`--path-far`, `--k`, `--seed`, `--ideal` (noise-free device), `--no-cal`,
+`--truth diffusion|mc` (the first MC run builds a cached library, about 5 minutes).
 
 ## What is in the box
 
@@ -71,7 +78,11 @@ fit: tissue bilirubin 24.2 umol/L, rms 0.0426, 45 iters, ...
 | `crates/emu` | RV32IM interpreter, ELF loader, SoC peripherals, simulated-newborn optics |
 | `crates/emu/src/bin/tcb-emu.rs` | Measure one virtual baby |
 | `crates/emu/src/bin/tcb-sweep.rs` | Factory calibration and population evaluation |
-| `results/` | Sweep output (CSV + summary) |
+| `crates/emu/src/mc.rs` | Layered-tissue Monte Carlo (MCML-style), verified in `tests/mc_verification.rs` |
+| `crates/emu/src/mc_skin.rs` | 3-layer neonatal skin MC library used as "truth" with `--truth mc` |
+| `data/`, `tools/gen_spectra.py` | Source spectra (OMLC haemoglobin, PhotochemCAD bilirubin) and the table generator |
+| `docs/verification.md` | Every verification check and its measured result |
+| `results/` | Sweep output (CSV + summary) per truth model |
 
 ### The virtual device
 
@@ -105,12 +116,21 @@ soft-float on the MCU.
 
 ### The virtual baby (emulator "truth")
 
-It uses the same spectra, plus effects the firmware does **not** model or only
-partly models:
+There are two interchangeable truth models (`--truth`):
+
+* **`mc`: Monte Carlo** three-layer skin (epidermis / 1.2 mm dermis / fat),
+  simulated photon by photon. It is checked against exact results and
+  published benchmarks; see [docs/verification.md](docs/verification.md).
+  Light paths through the epidermis come out of the simulation instead of
+  being assumed.
+* **`diffusion`:** the same model family as the firmware, plus hand-made
+  nuisances. Fast, but it partly tests the firmware against itself.
+
+Both use the same spectra and include effects the firmware does **not** model, or only partly models:
 
 * **LED bandwidth:** the emulator integrates at 1 nm steps; the firmware uses a coarser quadrature.
 * **Epidermal thickness and melanin vary separately.** The firmware only sees their product.
-* **Near/far detector path factors differ** (1.2–1.4 near vs 1.0–1.2 far).
+* **Near/far detector path factors differ** (diffusion truth only: 1.2–1.4 near vs 1.0–1.2 far; MC simulates the paths).
 * **The scattering power varies** (1.2–1.6); the firmware assumes 1.4.
 * **The tissue/serum bilirubin ratio `k` varies** between babies (0.09–0.15).
 * **Device:** shot and read noise, dark offset, ±20% per-channel gain spread,
@@ -118,58 +138,92 @@ partly models:
 
 ## Results
 
-1,000 virtual babies (200 per skin-tone band), each a full firmware boot in
-the emulator. The factory calibration came from 300 *light-skinned* babies.
-Error = device reading − true serum bilirubin (mg/dL). Bias is the mean error;
-">3" is the share of babies off by more than 3 mg/dL; "none" is the share that
-got no reading. Source: `make sweep` → [results/summary.md](results/summary.md).
+Each virtual baby is a full firmware boot in the emulator. The factory
+calibration comes from 300 *light-skinned* babies, and each table is an
+evaluation on 1,000 more (200 per skin-tone band). Every run is done twice:
 
-**Realistic: tissue/serum ratio `k` varies between babies**
+* **Diffusion truth:** the simulated skin uses the same model family as the firmware.
+* **Monte Carlo truth:** the verified 3-layer MC skin ([docs/verification.md](docs/verification.md)).
 
-| Melanosome fraction | A bias | A SD | A >3 | A none | B bias | B SD | B >3 | B none | C bias | C SD | C >3 | C none |
-|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| light 1.3–6.3% | −0.67 | 2.80 | 29.5% | 0% | −0.95 | 3.42 | 39.5% | 0% | −0.40 | 2.32 | 22.0% | 0% |
-| light-med 6.3–11% | +1.52 | 2.88 | 36.5% | 0% | −1.34 | 3.21 | 37.0% | 0% | −0.30 | 2.21 | 17.5% | 0% |
-| moderate 11–16% | +4.04 | 3.22 | 66.8% | 0.5% | −1.86 | 3.17 | 39.2% | 0.5% | −0.04 | 2.21 | 16.5% | 0% |
-| dark 18–30% | +8.08 | 4.30 | 88.4% | 5.5% | −3.49 | 3.43 | 55.6% | 5.5% | −0.26 | 2.33 | 18.0% | 0% |
-| very dark 30–43% | **+12.40** | 4.65 | 98.6% | 30.5% | **−5.11** | 3.42 | 69.1% | 30.5% | **−0.52** | 2.39 | 21.5% | 0% |
+Error = device reading − true serum bilirubin (mg/dL). Bias is the mean error.
+"none" is the share of babies with no reading; ">3" is the share off by more
+than 3 mg/dL.
 
-**Device error only: `k` fixed at 0.12** (`make sweep-device` → [results/device-only/summary.md](results/device-only/summary.md))
+### Monte Carlo truth (the more realistic test)
 
-| Melanosome fraction | A bias | A SD | B bias | B SD | C bias | C SD | C >3 |
-|---|---|---|---|---|---|---|---|
-| light 1.3–6.3% | −0.37 | 2.05 | −0.69 | 2.89 | −0.01 | 0.89 | 0.0% |
-| light-med 6.3–11% | +2.00 | 2.30 | −1.18 | 2.79 | +0.02 | 1.01 | 0.5% |
-| moderate 11–16% | +4.62 | 2.89 | −1.91 | 2.79 | +0.07 | 1.05 | 0.5% |
-| dark 18–30% | +9.08 | 4.15 | −3.77 | 3.01 | −0.28 | 1.36 | 1.5% |
-| very dark 30–43% | +14.01 | 4.65 | −5.31 | 3.37 | −0.19 | 1.46 | 6.0% |
+`make sweep TRUTH=mc` → [results/mc/summary.md](results/mc/summary.md)
 
-What this shows *in this simulation*:
+| Melanosome fraction | A bias | A SD | A none | B bias | B SD | B none | C bias | C SD | C >3 | C none | C bias at TSB≥15 |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| light 1.3–6.3% | −0.69 | 3.46 | 0.0% | −0.81 | 3.41 | 0.0% | +0.07 | 3.45 | 31.8% | 1.0% | −1.10 |
+| light-med 6.3–11% | +2.32 | 3.42 | 0.0% | −0.96 | 3.17 | 0.0% | −1.01 | 3.14 | 29.1% | 0.5% | −2.02 |
+| moderate 11–16% | +5.03 | 3.88 | 0.5% | −1.11 | 3.09 | 0.5% | −1.47 | 2.76 | 29.1% | 0.5% | −2.42 |
+| dark 18–30% | +8.86 | 4.71 | 10.0% | −1.98 | 3.14 | 10.0% | −1.93 | 3.80 | 47.2% | 1.5% | −3.07 |
+| very dark 30–43% | +12.65 | 4.96 | 44.0% | −2.49 | 2.93 | 44.0% | −3.13 | 4.55 | 56.4% | 6.0% | −3.98 |
 
-* **The direction of the bias depends on the geometry.** The single-path meter
-  (A) over-reads dark skin. The dual-path meter (B) under-reads it. That
-  matches the literature's conflicting findings: over-reading in the JM-103
-  clinical data, under-reading in the 2024 phantom study. Under-reading is the
+### Diffusion truth
+
+`make sweep` → [results/diffusion/summary.md](results/diffusion/summary.md)
+
+| Melanosome fraction | A bias | A SD | A none | B bias | B SD | B none | C bias | C SD | C >3 | C none | C bias at TSB≥15 |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| light 1.3–6.3% | −0.75 | 2.96 | 0.0% | −0.99 | 3.59 | 0.0% | −0.44 | 2.33 | 21.5% | 0.0% | −1.45 |
+| light-med 6.3–11% | +1.44 | 3.04 | 0.0% | −1.34 | 3.38 | 0.0% | −0.22 | 2.21 | 18.5% | 0.0% | −1.01 |
+| moderate 11–16% | +3.93 | 3.31 | 0.0% | −1.78 | 3.30 | 0.0% | +0.14 | 2.18 | 17.0% | 0.0% | −0.77 |
+| dark 18–30% | +7.79 | 4.37 | 5.0% | −3.44 | 3.50 | 5.0% | +0.04 | 2.22 | 15.0% | 0.0% | −0.38 |
+| very dark 30–43% | +12.09 | 4.67 | 30.5% | −4.92 | 3.46 | 30.5% | −0.14 | 2.33 | 19.5% | 0.0% | −0.65 |
+
+### Device error only (tissue/serum ratio `k` fixed at 0.12)
+
+`make sweep-device` / `make sweep-device TRUTH=mc` → `results/*-device-only/`
+
+Diffusion truth:
+
+| Melanosome fraction | A bias | B bias | C bias | C SD | C >3 | C bias at TSB≥15 |
+|---|---|---|---|---|---|---|
+| light 1.3–6.3% | −0.47 | −0.75 | −0.05 | 0.77 | 0.0% | −0.13 |
+| light-med 6.3–11% | +1.90 | −1.19 | +0.12 | 0.86 | 0.0% | +0.16 |
+| moderate 11–16% | +4.47 | −1.85 | +0.28 | 0.94 | 0.0% | +0.11 |
+| dark 18–30% | +8.75 | −3.83 | +0.07 | 1.09 | 0.0% | +0.36 |
+| very dark 30–43% | +13.71 | −5.22 | +0.25 | 1.29 | 2.0% | +0.53 |
+
+Monte Carlo truth:
+
+| Melanosome fraction | A bias | B bias | C bias | C SD | C >3 | C bias at TSB≥15 |
+|---|---|---|---|---|---|---|
+| light 1.3–6.3% | −0.43 | −0.55 | +0.45 | 2.92 | 20.2% | +0.01 |
+| light-med 6.3–11% | +2.83 | −0.76 | −0.79 | 2.54 | 16.1% | −1.12 |
+| moderate 11–16% | +5.65 | −1.10 | −1.51 | 2.61 | 30.8% | −1.85 |
+| dark 18–30% | +9.82 | −2.15 | −2.07 | 3.71 | 54.8% | −2.61 |
+| very dark 30–43% | +13.93 | −2.53 | −3.07 | 4.52 | 64.9% | −3.20 |
+
+### What this shows, in this simulation
+
+* **The verified MC skin overturns the earlier headline.** With diffusion
+  truth, algorithm C was unbiased in every band. With MC truth it
+  **under-reads darker skin**: about −3.1 mg/dL in the very dark band, −4 at
+  TSB ≥ 15, and 6% with no reading. Most of C's apparent fairness came from
+  testing a diffusion model against diffusion data. Under-reading is the
   dangerous direction.
-* **A and B also fail on 30% of very dark babies.** Their 450 nm far channel is
-  too weak even at ×64 gain, so the meter has to send these babies for a blood
-  test.
-* **C stays within about ±0.5 mg/dL bias in every band** and always gives a
-  reading. Its spread still grows with melanin: device-only SD goes from 0.89
-  on light skin to 1.46 on very dark skin, and the share over 3 mg/dL from 0%
-  to 6%. The skin-tone dependence is smaller, but not gone.
-* **With realistic `k`, every algorithm has SD ≈ 2.2+ mg/dL,** because skin
-  bilirubin is an imperfect proxy for serum bilirubin. No optical design can
-  remove that.
-* **C reads about 1 mg/dL low at TSB ≥ 15 when `k` varies, in every band**
-  (light included; see summary.md). This is the light-skin linear calibration
-  being stretched by the noisy `k` relation. Worth fixing before anything
-  clinical, because high TSB is where under-reading matters.
+* **Why.** In MC, light crosses the epidermis obliquely, so melanin attenuates
+  more than the firmware's two-layer diffusion model assumes, more strongly
+  than its near/far path-ratio parameter can absorb (see verification §3). The
+  fit then mistakes extra blue loss for something else and lands on too little
+  bilirubin.
+* **Same direction under both truths.** A over-reads dark skin (+12 to +13
+  mg/dL at the very dark end) and B under-reads it. Under MC truth, at the
+  very dark end B's bias (−2.5) is smaller than C's (−3.1), but B gives no
+  reading for 44% of those babies.
+* **The physiological floor stays.** With `k` varying, every algorithm has
+  SD ≳ 2.2 mg/dL even on light skin.
+* **Next step this points to.** Replace the firmware's diffusion forward model
+  with one derived from the MC library (a compressed lookup table), then re-test
+  on MC truth with an independent library seed.
 
-Other numbers from the same runs: 0 crashes, 0 fit rejections, firmware/host
-lock-step difference exactly 0. The median spectral fit took 178.6 M cycles,
-which is 2.8 s at 64 MHz soft-float (rough cycle model). The emulator ran at
-about 420 MIPS on 4 cores.
+Other numbers from the same runs: 0 crashes, and the firmware/host lock-step
+difference is exactly 0 in all four sweeps. The median spectral fit takes 2.8–2.9 s
+at 64 MHz soft-float (rough cycle model). The MC truth sweeps take about 10 minutes
+on 4 cores, compared with about 4 minutes for diffusion truth.
 
 ## Verification
 
@@ -179,7 +233,10 @@ about 420 MIPS on 4 cores.
 | Firmware boots, measures, exits cleanly | e2e test passes |
 | Soft-float firmware vs native host fit, same reflectances | **bit-identical** (3 skin tones in tests; every run in sweeps) |
 | Fit on noiseless self-generated data, nuisances at prior means | bilirubin within 0.5 µmol/L (proves the solver, **not** the physics) |
-| Same, nuisances away from the priors | worst 2.78 µmol/L (≈1.4 mg/dL): weak identifiability, see below |
+| Same, nuisances away from the priors | worst 3.02 µmol/L (≈1.5 mg/dL): weak identifiability, see below |
+| Spectra vs OMLC source tables | exact at spot-checked wavelengths |
+| Monte Carlo engine: 9 exact checks + 3 published benchmarks (van de Hulst, Giovanelli, MCML 3-layer) | all pass, see [docs/verification.md](docs/verification.md) |
+| MC skin library: re-weighting, radial cutoff, interpolation | all within MC standard errors |
 | Firmware model vs emulator truth at matched parameters, nuisances off | max \|ln(truth/model)\| = 0.023 (450 nm far; LED quadrature) |
 
 Mistakes found and fixed while building this (kept here on purpose):
@@ -193,31 +250,36 @@ Mistakes found and fixed while building this (kept here on purpose):
 3. **Fit failures on dark skin.** A 5-parameter fit (no path ratio) was rejected
    for 25% of very dark babies because its residual was too large. Adding the
    near/far path ratio as a sixth parameter, with a prior centred on "no
-   difference", removed those failures.
+   difference", removed those failures (under diffusion truth; under MC truth 6% of very dark babies still get no reading from C).
+4. **Hand-copied spectra.** The first haemoglobin table was off by up to 30% at
+   420–430 nm, in the 450 nm LED's tail. It was replaced with the OMLC data.
+5. **A diffusion model tested against diffusion truth.** The first results said
+   algorithm C was unbiased on every skin tone. The verified MC skin shows it
+   under-reads dark skin (see Results).
 
 ## Limitations
 
-* **Not a validation of the physics.** The emulator truth uses the same
-  diffusion-model family as the firmware. It cannot reveal where diffusion
-  theory itself fails, which is near the source and where μa is not ≪ μs′ in
-  the blue. A Monte Carlo truth model is the next step.
-* **Approximate spectra.** Haemoglobin and bilirubin tables are hand-transcribed
-  approximations at 10 nm. Replace them with the OMLC (Prahl) data before any
-  quantitative use.
-* **Assumed ranges.** Every parameter range (melanin, epidermis, blood,
-  scattering, path factors, `k`, noise, gains) is an assumption, not neonatal
-  data. The bias of A and B depends strongly on the path-factor assumption.
+* **Skin parameters are assumed.** Layer thicknesses, scattering (a, b, g),
+  fat composition, refractive index, the tissue/serum bilirubin ratio `k`, noise
+  and gains are not neonatal measurements. The MC engine is verified; the skin
+  it simulates is not.
+* **Spectra.** Bilirubin was measured in chloroform (peak ≈ 451–454 nm); in skin,
+  albumin-bound bilirubin peaks nearer 460 nm. Melanin is a power law.
+* **Probe.** The model assumes air above the skin, 0.2 mm ring detectors and no
+  fibre numerical aperture.
 * **Identifiability.** Bilirubin trades off against melanin, blood and the path
-  ratio. The weak priors shift it by up to ≈1.4 mg/dL even on noiseless data.
-* **Compute.** The median fit takes 2.8 s on a 64 MHz soft-float core
+  ratio. The weak priors shift it by up to ≈1.5 mg/dL even on noiseless data.
+* **Compute.** The median fit takes 2.8–2.9 s on a 64 MHz soft-float core
   (rough cycle model). An MCU with an FPU would be much faster.
 * **No clinical claims.** Real accuracy needs phantoms and then a clinical study
   against serum bilirubin.
 
 ## Next steps
 
-- [ ] Replace spectra with tabulated OMLC data
-- [ ] Monte Carlo two-layer truth model (independent of the fit model)
+- [x] Replace spectra with tabulated OMLC data
+- [x] Monte Carlo truth model, verified against exact and published results
+- [ ] MC-derived forward model in the firmware (compressed lookup table), re-tested on an independent MC library
+- [ ] Albumin-bound bilirubin spectrum; contact-probe interface (glass, fibre NA)
 - [ ] Phantom recipe, matching the Twente 2024 method, then a bench prototype
 - [ ] Hardware-FPU target (RV32IMF) and fit-time budget
 - [ ] Prior-art and patent search before choosing a license
