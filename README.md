@@ -118,7 +118,58 @@ partly models:
 
 ## Results
 
-Run `make sweep` to produce `results/summary.md` (results table to follow).
+1,000 virtual babies (200 per skin-tone band), each a full firmware boot in
+the emulator. The factory calibration came from 300 *light-skinned* babies.
+Error = device reading − true serum bilirubin (mg/dL). Bias is the mean error;
+">3" is the share of babies off by more than 3 mg/dL; "none" is the share that
+got no reading. Source: `make sweep` → [results/summary.md](results/summary.md).
+
+**Realistic: tissue/serum ratio `k` varies between babies**
+
+| Melanosome fraction | A bias | A SD | A >3 | A none | B bias | B SD | B >3 | B none | C bias | C SD | C >3 | C none |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| light 1.3–6.3% | −0.67 | 2.80 | 29.5% | 0% | −0.95 | 3.42 | 39.5% | 0% | −0.40 | 2.32 | 22.0% | 0% |
+| light-med 6.3–11% | +1.52 | 2.88 | 36.5% | 0% | −1.34 | 3.21 | 37.0% | 0% | −0.30 | 2.21 | 17.5% | 0% |
+| moderate 11–16% | +4.04 | 3.22 | 66.8% | 0.5% | −1.86 | 3.17 | 39.2% | 0.5% | −0.04 | 2.21 | 16.5% | 0% |
+| dark 18–30% | +8.08 | 4.30 | 88.4% | 5.5% | −3.49 | 3.43 | 55.6% | 5.5% | −0.26 | 2.33 | 18.0% | 0% |
+| very dark 30–43% | **+12.40** | 4.65 | 98.6% | 30.5% | **−5.11** | 3.42 | 69.1% | 30.5% | **−0.52** | 2.39 | 21.5% | 0% |
+
+**Device error only: `k` fixed at 0.12** (`make sweep-device` → [results/device-only/summary.md](results/device-only/summary.md))
+
+| Melanosome fraction | A bias | A SD | B bias | B SD | C bias | C SD | C >3 |
+|---|---|---|---|---|---|---|---|
+| light 1.3–6.3% | −0.37 | 2.05 | −0.69 | 2.89 | −0.01 | 0.89 | 0.0% |
+| light-med 6.3–11% | +2.00 | 2.30 | −1.18 | 2.79 | +0.02 | 1.01 | 0.5% |
+| moderate 11–16% | +4.62 | 2.89 | −1.91 | 2.79 | +0.07 | 1.05 | 0.5% |
+| dark 18–30% | +9.08 | 4.15 | −3.77 | 3.01 | −0.28 | 1.36 | 1.5% |
+| very dark 30–43% | +14.01 | 4.65 | −5.31 | 3.37 | −0.19 | 1.46 | 6.0% |
+
+What this shows *in this simulation*:
+
+* **The direction of the bias depends on the geometry.** The single-path meter
+  (A) over-reads dark skin. The dual-path meter (B) under-reads it. That
+  matches the literature's conflicting findings: over-reading in the JM-103
+  clinical data, under-reading in the 2024 phantom study. Under-reading is the
+  dangerous direction.
+* **A and B also fail on 30% of very dark babies.** Their 450 nm far channel is
+  too weak even at ×64 gain, so the meter has to send these babies for a blood
+  test.
+* **C stays within about ±0.5 mg/dL bias in every band** and always gives a
+  reading. Its spread still grows with melanin: device-only SD goes from 0.89
+  on light skin to 1.46 on very dark skin, and the share over 3 mg/dL from 0%
+  to 6%. The skin-tone dependence is smaller, but not gone.
+* **With realistic `k`, every algorithm has SD ≈ 2.2+ mg/dL,** because skin
+  bilirubin is an imperfect proxy for serum bilirubin. No optical design can
+  remove that.
+* **C reads about 1 mg/dL low at TSB ≥ 15 when `k` varies, in every band**
+  (light included; see summary.md). This is the light-skin linear calibration
+  being stretched by the noisy `k` relation. Worth fixing before anything
+  clinical, because high TSB is where under-reading matters.
+
+Other numbers from the same runs: 0 crashes, 0 fit rejections, firmware/host
+lock-step difference exactly 0. The median spectral fit took 178.6 M cycles,
+which is 2.8 s at 64 MHz soft-float (rough cycle model). The emulator ran at
+about 420 MIPS on 4 cores.
 
 ## Verification
 
@@ -158,7 +209,7 @@ Mistakes found and fixed while building this (kept here on purpose):
   data. The bias of A and B depends strongly on the path-factor assumption.
 * **Identifiability.** Bilirubin trades off against melanin, blood and the path
   ratio. The weak priors shift it by up to ≈1.4 mg/dL even on noiseless data.
-* **Compute.** The fit takes about 2.5–4 s on a 64 MHz soft-float core
+* **Compute.** The median fit takes 2.8 s on a 64 MHz soft-float core
   (rough cycle model). An MCU with an FPU would be much faster.
 * **No clinical claims.** Real accuracy needs phantoms and then a clinical study
   against serum bilirubin.
