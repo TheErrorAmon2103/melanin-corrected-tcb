@@ -166,3 +166,54 @@ fn fit_recovers_bilirubin_on_independent_library() {
     // Measured 2.46 umol/L.
     assert!(round_trip("mc-b") < 3.0);
 }
+
+/// Algorithm D's analytic Jacobian against central finite differences of the
+/// same residuals, at random parameter points. Thickness is kept away from the
+/// table's t nodes (ln R is piecewise linear in t, so a difference across a
+/// node averages two slopes); the fat-absorption axis is linear too, so a
+/// small share of entries may straddle one of its nodes.
+#[test]
+fn analytic_jacobian_matches_finite_differences() {
+    use tcb_core::fit::{jacobian, residuals, Model, NP, NR};
+    use tcb_core::optics::Band;
+    let bytes = committed();
+    let lut = Lut::parse(&bytes).unwrap();
+    let model = Model::Lut(&lut);
+    let bands = Band::all();
+    let ln_meas = [-5.0f32; N_CH];
+    let valid = [true; N_CH];
+    let mut rng = Rng::new(42);
+    let mut rel = Vec::new();
+    for _ in 0..40 {
+        let t = [0.05f32, 0.06, 0.085, 0.092][(rng.f64() * 4.0) as usize % 4];
+        let x: [f32; NP] = [
+            rng.uniform32(-9.0, -3.5),        // melanin
+            rng.uniform32(-5.0, -2.5),        // blood volume
+            rng.uniform32(-1.0, 2.0),        // SO2 (logit)
+            rng.uniform32(0.1, 1.6),         // bilirubin / 50 µM
+            rng.uniform32(0.6, 1.8),         // ln a_scat
+            (t / tcb_core::fit::T_EPI_D_CENTRE).ln(), // epidermal thickness
+        ];
+        let mut r = [0.0f32; NR];
+        residuals(model, &x, &bands, &ln_meas, &valid, &mut r);
+        let ja = jacobian(model, &x, &bands, &ln_meas, &valid, &r);
+        for j in 0..NP {
+            let h = 5e-3;
+            let (mut xp, mut xm) = (x, x);
+            xp[j] += h;
+            xm[j] -= h;
+            let (mut rp, mut rm) = ([0.0f32; NR], [0.0f32; NR]);
+            residuals(model, &xp, &bands, &ln_meas, &valid, &mut rp);
+            residuals(model, &xm, &bands, &ln_meas, &valid, &mut rm);
+            for i in 0..NR {
+                let fd = (rp[i] - rm[i]) / (2.0 * h);
+                rel.push(((ja[i][j] - fd).abs() / (0.05 + fd.abs())) as f64);
+            }
+        }
+    }
+    rel.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    let q = |p: f64| rel[((rel.len() - 1) as f64 * p) as usize];
+    println!("analytic vs FD Jacobian, |diff|/(0.05+|fd|) over {} entries: median {:.2e}, p99 {:.2e}, max {:.2e}", rel.len(), q(0.5), q(0.99), q(1.0));
+    assert!(q(0.99) < 0.02, "p99 = {}", q(0.99));
+    assert!(q(1.0) < 0.2, "max = {}", q(1.0));
+}

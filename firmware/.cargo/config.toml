@@ -3,3 +3,8 @@ target = "riscv32im-unknown-none-elf"
 
 [target.riscv32im-unknown-none-elf]
 rustflags = ["-C", "link-arg=-Tlink.x"]
+
+# Same firmware for a core with a single-precision FPU (+ atomics, compressed):
+#   cargo build --release --target riscv32imafc-unknown-none-elf
+[target.riscv32imafc-unknown-none-elf]
+rustflags = ["-C", "link-arg=-Tlink.x"]

@@ -5,12 +5,12 @@ Error = device reading − true TSB (mg/dL), over runs where the algorithm gave 
 
 | melanosome fraction | A bias | A SD | A >3 | A none | B bias | B SD | B >3 | B none | C bias | C SD | C >3 | C none | D bias | D SD | D >3 | D none | C bias, TSB≥15 | D bias, TSB≥15 |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| light      1.3- 6.3% | -0.47 | 2.28 | 20.5% | 0.0% | -0.75 | 3.11 | 37.0% | 0.0% | -0.05 | 0.77 | 0.0% | 0.0% | -0.11 | 1.26 | 1.6% | 39.0% | -0.13 | -0.44 |
-| light-med  6.3-11% | +1.90 | 2.49 | 32.5% | 0.0% | -1.19 | 2.98 | 35.5% | 0.0% | +0.12 | 0.86 | 0.0% | 0.0% | +0.08 | 1.68 | 6.7% | 92.5% | +0.16 | -0.41 |
+| light      1.3- 6.3% | -0.47 | 2.28 | 20.5% | 0.0% | -0.75 | 3.11 | 37.0% | 0.0% | -0.05 | 0.77 | 0.0% | 0.0% | -0.12 | 1.29 | 1.7% | 39.5% | -0.13 | -0.41 |
+| light-med  6.3-11% | +1.90 | 2.49 | 32.5% | 0.0% | -1.19 | 2.98 | 35.5% | 0.0% | +0.12 | 0.86 | 0.0% | 0.0% | +0.11 | 1.88 | 9.1% | 94.5% | +0.16 | -0.55 |
 | moderate   11-16% | +4.47 | 3.03 | 70.5% | 0.0% | -1.85 | 2.98 | 44.0% | 0.0% | +0.28 | 0.94 | 0.0% | 0.0% | NaN | NaN | NaN% | 99.5% | +0.11 | NaN |
 | dark       18-30% | +8.75 | 4.21 | 92.3% | 2.0% | -3.83 | 3.18 | 62.8% | 2.0% | +0.07 | 1.09 | 0.0% | 0.0% | NaN | NaN | NaN% | 100.0% | +0.36 | NaN |
 | very dark  30-43% | +13.71 | 4.68 | 98.6% | 28.0% | -5.22 | 3.43 | 74.3% | 28.0% | +0.25 | 1.29 | 2.0% | 0.0% | NaN | NaN | NaN% | 100.0% | +0.53 | NaN |
 
-runs: 1000, crashed: 0, fit C flagged: 0, fit D flagged: 862, ADC saturated: 0, weak channel dropped: 60  
+runs: 1000, crashed: 0, fit C flagged: 0, fit D flagged: 867, ADC saturated: 0, weak channel dropped: 60  
 firmware/host lock-step max |diff| (C and D): 0.00e0 µmol/L  
-median fit time on the emulated MCU (64 MHz, assumed cycle model): C 178103805 cycles (2783 ms), D 1947217485 cycles (30425 ms)
+median fit time on the emulated MCU (RV32IM, 64 MHz, assumed cycle model): C 178127603 cycles (2783 ms), D 317661394 cycles (4963 ms)

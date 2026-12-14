@@ -155,6 +155,13 @@ impl Soc {
         }
     }
 
+    /// Fetch 16 instruction bits (compressed instructions are 2-byte aligned).
+    #[inline]
+    pub fn fetch16(&self, pc: u32) -> Option<u32> {
+        let o = self.ram_off(pc, 2)?;
+        Some(u16::from_le_bytes([self.ram[o], self.ram[o + 1]]) as u32)
+    }
+
     #[inline]
     pub fn fetch(&self, pc: u32) -> Option<u32> {
         let o = self.ram_off(pc, 4)?;

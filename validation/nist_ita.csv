@@ -1,0 +1,101 @@
+subject,L*,a*,b*,ITA_deg,category
+Subject 1,66.54,7.03,13.57,50.6,light
+Subject 2,71.12,7.71,14.74,55.1,very light
+Subject 3,60.98,10.97,13.31,39.5,intermediate
+Subject 4,67.33,10.13,14.40,50.3,light
+Subject 5,68.80,9.17,16.87,48.1,light
+Subject 6,47.03,11.56,20.02,-8.4,brown
+Subject 7,65.72,8.37,14.31,47.7,light
+Subject 8,56.56,10.74,20.53,17.7,tan
+Subject 9,62.09,9.51,16.16,36.8,intermediate
+Subject 10,66.15,8.24,14.69,47.7,light
+Subject 11,66.23,7.72,15.73,45.9,light
+Subject 12,68.84,7.08,13.65,54.1,light
+Subject 13,70.20,7.35,17.19,49.6,light
+Subject 14,72.61,7.43,12.14,61.8,very light
+Subject 15,67.95,8.41,15.37,49.4,light
+Subject 16,71.81,6.14,14.95,55.6,very light
+Subject 17,50.15,10.98,18.85,0.5,brown
+Subject 18,65.93,8.65,16.90,43.3,light
+Subject 19,68.80,7.34,12.52,56.3,very light
+Subject 20,67.55,7.30,15.42,48.7,light
+Subject 21,69.47,6.39,12.97,56.3,very light
+Subject 22,70.93,8.80,15.04,54.3,light
+Subject 23,71.89,7.18,16.48,53.0,light
+Subject 24,66.00,9.04,14.61,47.6,light
+Subject 25,68.94,6.15,14.94,51.7,light
+Subject 26,65.74,8.15,16.52,43.6,light
+Subject 27,63.91,8.12,13.09,46.7,light
+Subject 28,65.66,8.91,18.69,40.0,intermediate
+Subject 29,61.73,8.32,13.08,41.9,light
+Subject 30,72.07,5.65,12.98,59.5,very light
+Subject 31,64.35,8.15,18.52,37.8,intermediate
+Subject 32,65.30,9.52,15.52,44.6,light
+Subject 33,65.39,7.34,12.64,50.6,light
+Subject 34,64.85,7.63,14.33,46.0,light
+Subject 35,70.06,7.26,16.26,51.0,light
+Subject 36,69.67,7.50,17.24,48.8,light
+Subject 37,62.85,7.90,19.59,33.3,intermediate
+Subject 38,66.70,7.48,18.60,41.9,light
+Subject 39,60.83,9.15,18.73,30.0,intermediate
+Subject 40,64.21,9.27,12.38,48.9,light
+Subject 41,54.46,9.87,19.25,13.0,tan
+Subject 42,73.38,7.08,13.58,59.8,very light
+Subject 43,68.78,6.43,13.27,54.8,light
+Subject 44,42.69,12.07,17.13,-23.1,brown
+Subject 45,63.85,9.82,14.92,42.9,light
+Subject 46,66.62,7.59,15.23,47.5,light
+Subject 47,69.07,8.17,14.19,53.3,light
+Subject 48,68.66,7.15,15.33,50.6,light
+Subject 49,65.30,9.52,17.68,40.9,intermediate
+Subject 50,69.58,8.01,17.33,48.5,light
+Subject 51,68.08,8.56,12.99,54.3,light
+Subject 52,68.55,7.18,14.73,51.5,light
+Subject 53,68.71,8.95,16.13,49.2,light
+Subject 54,69.24,8.53,14.32,53.3,light
+Subject 55,67.12,10.07,19.51,41.3,light
+Subject 56,71.23,7.27,13.99,56.6,very light
+Subject 57,62.68,10.25,11.67,47.4,light
+Subject 58,64.82,9.02,14.21,46.2,light
+Subject 59,67.50,8.96,16.72,46.3,light
+Subject 60,68.88,8.43,15.09,51.4,light
+Subject 61,52.98,11.33,21.44,7.9,brown
+Subject 62,68.57,8.33,14.67,51.7,light
+Subject 63,69.95,6.72,13.92,55.1,very light
+Subject 64,65.71,7.87,18.26,40.7,intermediate
+Subject 65,67.01,9.38,13.81,50.9,light
+Subject 66,68.85,5.89,14.09,53.2,light
+Subject 67,69.30,6.56,18.03,46.9,light
+Subject 68,67.18,7.78,13.74,51.3,light
+Subject 69,68.53,8.30,18.41,45.2,light
+Subject 70,59.05,10.17,17.21,27.8,tan
+Subject 71,66.14,9.36,13.16,50.8,light
+Subject 72,53.77,12.49,21.97,9.7,brown
+Subject 73,65.68,10.50,18.13,40.8,intermediate
+Subject 74,71.40,7.39,14.55,55.8,very light
+Subject 75,64.79,7.48,16.46,41.9,light
+Subject 76,62.34,10.10,13.87,41.7,light
+Subject 77,70.52,6.76,14.20,55.3,very light
+Subject 78,68.17,7.20,14.20,52.0,light
+Subject 79,69.23,7.70,13.82,54.3,light
+Subject 80,69.60,7.72,16.11,50.6,light
+Subject 81,67.49,10.18,14.74,49.9,light
+Subject 82,67.69,7.98,16.25,47.4,light
+Subject 83,67.79,6.35,13.35,53.1,light
+Subject 84,62.41,10.31,19.59,32.4,intermediate
+Subject 85,63.37,10.48,19.17,34.9,intermediate
+Subject 86,68.61,7.90,12.29,56.6,very light
+Subject 87,64.98,8.37,15.26,44.5,light
+Subject 88,72.23,6.91,14.11,57.6,very light
+Subject 89,68.92,8.19,14.28,53.0,light
+Subject 90,62.05,10.30,18.69,32.8,intermediate
+Subject 91,66.51,8.84,13.90,49.9,light
+Subject 92,68.78,7.89,14.03,53.2,light
+Subject 93,68.22,9.04,16.90,47.1,light
+Subject 94,66.99,8.00,16.88,45.2,light
+Subject 95,70.36,7.45,14.86,53.9,light
+Subject 96,58.92,12.17,22.23,21.9,tan
+Subject 97,61.69,11.38,13.33,41.2,light
+Subject 98,48.74,11.37,20.16,-3.6,brown
+Subject 99,63.19,9.81,17.63,36.8,intermediate
+Subject 100,69.24,7.45,14.40,53.2,light

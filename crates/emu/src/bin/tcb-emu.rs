@@ -1,7 +1,7 @@
 //! Run the firmware once against one simulated baby.
 //!
 //! ```text
-//! tcb-emu [--fw PATH] [--cal PATH] [--melanin F] [--tsb MG_DL] [--t-epi MM]
+//! tcb-emu [--fw PATH|im|fpu] [--cal PATH] [--melanin F] [--tsb MG_DL] [--t-epi MM]
 //!         [--blood F] [--so2 F] [--scat MM^-1] [--scat-power B] [--path-near P]
 //!         [--path-far P] [--k K] [--seed N] [--ideal] [--quiet] [--no-cal]
 //!         [--truth diffusion|mc]
@@ -14,7 +14,7 @@ use tcb_emu::{elf, load_calibration, rng::Rng, run, RunConfig, DEFAULT_FIRMWARE}
 
 fn usage() -> ! {
     eprintln!(
-        "usage: tcb-emu [--fw PATH] [--cal PATH] [--melanin F(0.01-0.43)] [--tsb MG_DL] \
+        "usage: tcb-emu [--fw PATH|im|fpu] [--cal PATH] [--melanin F(0.01-0.43)] [--tsb MG_DL] \
 [--t-epi MM] [--blood F] [--so2 F] [--scat MM^-1] [--scat-power B] [--path-near P] [--path-far P] [--k K] \
 [--seed N] [--ideal] [--quiet] [--no-cal] [--truth diffusion|mc|mc-b|mc-alt]"
     );
@@ -22,7 +22,7 @@ fn usage() -> ! {
 }
 
 fn main() {
-    let mut fw = DEFAULT_FIRMWARE.to_string();
+    let mut fw = DEFAULT_FIRMWARE.to_string(); // or --fw fpu
     // Default: the factory calibration made by `make sweep` for the chosen truth model.
     let mut cal_path: Option<Option<String>> = None;
     let mut s = Subject::default();
@@ -36,7 +36,7 @@ fn main() {
         let mut val = || args.next().unwrap_or_else(|| usage());
         let num = |v: String| v.parse::<f32>().unwrap_or_else(|_| usage());
         match a.as_str() {
-            "--fw" => fw = val(),
+            "--fw" => fw = tcb_emu::firmware_path(&val()).to_string(),
             "--cal" => cal_path = Some(Some(val())),
             "--no-cal" => cal_path = Some(None),
             "--melanin" => s.f_mel = num(val()),

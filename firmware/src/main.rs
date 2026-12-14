@@ -24,12 +24,18 @@ static SKIN_LUT: &[u8] = include_bytes!("../lut/skin_lut.bin");
 use tcb_core::hw::{map, res, ADC_FULL_SCALE, AFE_GAINS, CORE_HZ, LED_NM, MIN_SIGNAL_COUNTS, N_CH, N_DET, N_LED, RHO_MM};
 use tcb_core::optics::reference_reflectance;
 
-core::arch::global_asm!(
-    r#"
+/// Reset entry: stack, zero .bss, (FPU on), fw_main.
+macro_rules! start_asm {
+    ($fpu:literal) => {
+        core::arch::global_asm!(concat!(
+            r#"
     .section .text.start, "ax"
     .global _start
 _start:
     la sp, _stack_top
+"#,
+            $fpu,
+            r#"
     la t0, _sbss
     la t1, _ebss
 1:
@@ -42,7 +48,16 @@ _start:
 3:
     j 3b
 "#
-);
+        ));
+    };
+}
+
+// On a core with an FPU, set mstatus.FS = Initial before any FP instruction
+// (with FS = Off every FP instruction traps).
+#[cfg(has_fpu)]
+start_asm!("    li t0, 0x2000\n    csrs mstatus, t0\n");
+#[cfg(not(has_fpu))]
+start_asm!("");
 
 const N_AVG: u32 = 16;
 

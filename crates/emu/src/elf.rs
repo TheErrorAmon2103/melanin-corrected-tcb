@@ -4,6 +4,8 @@ use tcb_core::hw::map;
 
 pub struct Image {
     pub entry: u32,
+    /// ELF `e_flags` (RVC and float ABI bits select the core, see `cpu::Isa::from_elf_flags`).
+    pub flags: u32,
     /// Full RAM contents at reset (RAM_SIZE bytes).
     pub ram: Vec<u8>,
 }
@@ -27,6 +29,7 @@ pub fn load(bytes: &[u8]) -> Result<Image, String> {
         return Err("not a RISC-V ELF (e_machine != 243)".into());
     }
     let entry = u32_at(bytes, 24)?;
+    let flags = u32_at(bytes, 36)?;
     let phoff = u32_at(bytes, 28)? as usize;
     let phentsize = u16_at(bytes, 42)? as usize;
     let phnum = u16_at(bytes, 44)? as usize;
@@ -48,7 +51,7 @@ pub fn load(bytes: &[u8]) -> Result<Image, String> {
         let src = bytes.get(offset..offset + filesz).ok_or("segment data outside file")?;
         ram[start as usize..start as usize + filesz].copy_from_slice(src);
     }
-    Ok(Image { entry, ram })
+    Ok(Image { entry, flags, ram })
 }
 
 pub fn load_file(path: &str) -> Result<Image, String> {

@@ -1,0 +1,24 @@
+ln R grid vs exact photon sum, 396 of 400 random points with R > 1e-4: max |ln error| 2.03e-3
+forward prediction, literature parameters, vs median of 64 'light' subjects:
+   nm  measured  model  ln(meas/model)
+   451    0.274  0.163   +0.522
+   499    0.348  0.240   +0.374
+   541    0.335  0.194   +0.547
+   577    0.345  0.197   +0.560
+   601    0.480  0.352   +0.311
+   649    0.583  0.435   +0.291
+   700    0.622  0.476   +0.266
+   751    0.615  0.496   +0.215
+   799    0.625  0.511   +0.201
+   850    0.608  0.518   +0.161
+800 nm, literature parameters, nominal (dermis 1.2 mm over fat): diffuse R total 0.495, within r<25 mm 0.495, collected by the 25 mm port 0.486; specular 0.028
+800 nm, literature parameters, homogeneous dermis: diffuse R total 0.487, within r<25 mm 0.487, collected by the 25 mm port 0.487; specular 0.028
+t_epi 0.07 mm; fit 450–850 nm, 134 points per subject
+ITA group       n | RMS ln R, median |    melanosome fraction |   repeat RMS |  410–448 resid
+very light     13 |           0.0236 |  0.016 (min 0.009 max 0.020) |       0.0136 |         -0.230
+light          64 |           0.0231 |  0.020 (min 0.007 max 0.028) |       0.0160 |         -0.213
+intermediate   13 |           0.0191 |  0.029 (min 0.022 max 0.041) |       0.0236 |         -0.188
+tan             4 |           0.0347 |  0.048 (min 0.029 max 0.065) |       0.0194 |         -0.074
+brown           6 |           0.0471 |  0.079 (min 0.057 max 0.092) |       0.0186 |         +0.082
+all 100: RMS ln R median 0.0234, p90 0.0379, max 0.0613
+wrote validation/nist_fit.csv, validation/nist_residuals.csv

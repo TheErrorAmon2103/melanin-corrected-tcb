@@ -4,6 +4,14 @@
 //! near/far epidermal path ratio) to 12 log-reflectances (6 LEDs × 2
 //! distances) plus three weak priors that only stop poorly determined
 //! parameters from wandering. Fixed-size arrays only: no heap, runs on the MCU.
+//!
+//! Algorithm C (diffusion model): forward-difference Jacobian, three LM runs
+//! from light / medium / dark melanin starts, stop when the cost gain is
+//! below 1e-7 relative. Algorithm D (MC lookup table): analytic Jacobian from
+//! the table's interpolation weights ([`crate::lut::Lut::ln_r_grad`]), one LM
+//! run from the start with the lowest initial cost, and an extra stop once
+//! every parameter step is below `STEP_TOL`. D's solver changes were measured
+//! on 1000 noisy fits (`examples/fit_bench.rs`; numbers in docs/verification.md).
 
 use crate::hw::{N_CH, N_DET, N_LED, RHO_MM};
 use crate::m;
@@ -42,6 +50,8 @@ const PRIOR_SIGMA: f32 = 10.0;
 const PRIOR_LN_PATH_SIGMA: f32 = 0.5;
 
 const MAX_ITERS: u32 = 60;
+/// Algorithm D's step-size convergence test (largest change of any fit parameter).
+const STEP_TOL: f32 = 1e-4;
 
 /// Bilirubin is fitted in units of 50 µmol/L to keep the parameters similarly scaled.
 const BILI_SCALE: f32 = 50.0;
@@ -52,6 +62,8 @@ pub struct FitResult {
     /// Root-mean-square log-reflectance residual over the measured channels.
     pub rms: f32,
     pub iters: u32,
+    /// Model evaluations (residual vectors) over all starts, Jacobians excluded.
+    pub evals: u32,
     pub ok: bool,
 }
 
@@ -98,7 +110,7 @@ pub fn x_to_params(model: Model, x: &[f32; NP]) -> ModelParams {
     }
 }
 
-fn residuals(model: Model, x: &[f32; NP], bands: &[Band; N_LED], ln_meas: &[f32; N_CH], valid: &[bool; N_CH], r: &mut [f32; NR]) {
+pub fn residuals(model: Model, x: &[f32; NP], bands: &[Band; N_LED], ln_meas: &[f32; N_CH], valid: &[bool; N_CH], r: &mut [f32; NR]) {
     let p = x_to_params(model, x);
     for led in 0..N_LED {
         let k0 = led * N_DET;
@@ -125,6 +137,89 @@ fn residuals(model: Model, x: &[f32; NP], bands: &[Band; N_LED], ln_meas: &[f32;
         Model::Diffusion => PRIOR_LN_PATH_SIGMA,
         Model::Lut(_) => PRIOR_LN_TEPI_SIGMA,
     };
+}
+
+/// Analytic Jacobian of the residuals for algorithm D (∂r/∂x, r = ln R_meas − ln R_model).
+///
+/// Per quadrature line the table gives ln R and its derivatives with respect
+/// to its inputs (t_epi, ln μs′, epidermal OD, dermal and fat μa); the chain
+/// rule through the chromophore mixing and the parameterisation of `x` gives
+/// the 6 columns. Replaces 6 extra model evaluations per LM iteration.
+fn jacobian_lut(lut: &Lut, x: &[f32; NP], bands: &[Band; N_LED], valid: &[bool; N_CH], jac: &mut [[f32; NP]; NR]) {
+    let p = x_to_params(Model::Lut(lut), x);
+    let ln_a = m::ln(p.a_scat);
+    let ds_o2 = p.s_o2 * (1.0 - p.s_o2); // d sO2 / d logit
+    let tiny = 1e-6;
+    for led in 0..N_LED {
+        let k0 = led * N_DET;
+        if !(0..N_DET).any(|d| valid[k0 + d]) {
+            continue;
+        }
+        let mut r = [0.0f32; N_DET];
+        let mut dr = [[0.0f32; NP]; N_DET];
+        for l in &bands[led].lines[..bands[led].n] {
+            let od_epi = p.m_mel_mm * l.mel + p.t_epi_mm * l.base;
+            let blood = p.s_o2 * l.hbo2 + (1.0 - p.s_o2) * l.hb;
+            let bili = l.bili * p.c_bili_um;
+            let mua_d = p.f_blood * blood + (1.0 - p.f_blood) * l.base + bili;
+            let mua_f = crate::lut::FAT_MUA_MM + crate::lut::FAT_BLOOD * blood + bili;
+            let pg = lut.point_grad(p.t_epi_mm, ln_a + l.ln_scat, od_epi, mua_d, mua_f);
+            let od_c = if od_epi > 0.0 { od_epi } else { 0.0 } + lut.e_off;
+            let d_blood = ds_o2 * (l.hbo2 - l.hb);
+            for det in 0..N_DET {
+                let g = lut.ln_r_grad(det, &pg);
+                let d_od = g[3] / od_c;
+                let d_mua_d = g[4] / if mua_d > tiny { mua_d } else { tiny };
+                let d_mua_f = g[5] / if mua_f > tiny { mua_f } else { tiny };
+                let dl = [
+                    d_od * p.m_mel_mm * l.mel,
+                    d_mua_d * p.f_blood * (blood - l.base),
+                    (d_mua_d * p.f_blood + d_mua_f * crate::lut::FAT_BLOOD) * d_blood,
+                    (d_mua_d + d_mua_f) * l.bili * BILI_SCALE,
+                    g[2],
+                    (g[1] + d_od * l.base) * p.t_epi_mm,
+                ];
+                let e = l.w * m::exp(g[0]);
+                r[det] += e;
+                for j in 0..NP {
+                    dr[det][j] += e * dl[j];
+                }
+            }
+        }
+        for det in 0..N_DET {
+            let k = k0 + det;
+            for j in 0..NP {
+                jac[k][j] = if valid[k] && r[det] > 1e-30 { -dr[det][j] / r[det] } else { 0.0 };
+            }
+        }
+    }
+    jac[N_CH][1] = 1.0 / PRIOR_SIGMA;
+    jac[N_CH + 1][2] = 1.0 / PRIOR_SIGMA;
+    jac[N_CH + 2][5] = 1.0 / PRIOR_LN_TEPI_SIGMA;
+}
+
+/// Jacobian of the residuals: analytic for D, forward differences for C.
+pub fn jacobian(model: Model, x: &[f32; NP], bands: &[Band; N_LED], ln_meas: &[f32; N_CH], valid: &[bool; N_CH], r: &[f32; NR]) -> [[f32; NP]; NR] {
+    let mut jac = [[0.0f32; NP]; NR];
+    match model {
+        Model::Lut(lut) => jacobian_lut(lut, x, bands, valid, &mut jac),
+        Model::Diffusion => jacobian_fd(model, x, bands, ln_meas, valid, r, &mut jac),
+    }
+    jac
+}
+
+/// Forward-difference Jacobian (algorithm C; also the reference for D's analytic one in tests).
+pub fn jacobian_fd(model: Model, x: &[f32; NP], bands: &[Band; N_LED], ln_meas: &[f32; N_CH], valid: &[bool; N_CH], r: &[f32; NR], jac: &mut [[f32; NP]; NR]) {
+    for j in 0..NP {
+        let h = 2e-3;
+        let mut xh = *x;
+        xh[j] += h;
+        let mut rh = [0.0f32; NR];
+        residuals(model, &xh, bands, ln_meas, valid, &mut rh);
+        for i in 0..NR {
+            jac[i][j] = (rh[i] - r[i]) / h;
+        }
+    }
 }
 
 fn cost(r: &[f32; NR]) -> f32 {
@@ -164,29 +259,19 @@ fn solve(mut a: [[f32; NP]; NP], mut b: [f32; NP]) -> Option<[f32; NP]> {
     Some(x)
 }
 
-fn lm(model: Model, x0: [f32; NP], bands: &[Band; N_LED], ln_meas: &[f32; N_CH], valid: &[bool; N_CH]) -> ([f32; NP], f32, u32) {
+fn lm(model: Model, x0: [f32; NP], bands: &[Band; N_LED], ln_meas: &[f32; N_CH], valid: &[bool; N_CH]) -> ([f32; NP], f32, u32, u32) {
     let mut x = x0;
     clamp_x(model, &mut x);
     let mut r = [0.0f32; NR];
     residuals(model, &x, bands, ln_meas, valid, &mut r);
+    let mut evals = 1;
     let mut c = cost(&r);
     let mut lambda = 1e-2f32;
     let mut iters = 0;
 
     while iters < MAX_ITERS {
         iters += 1;
-        // Forward-difference Jacobian.
-        let mut jac = [[0.0f32; NP]; NR];
-        for j in 0..NP {
-            let h = 2e-3;
-            let mut xh = x;
-            xh[j] += h;
-            let mut rh = [0.0f32; NR];
-            residuals(model, &xh, bands, ln_meas, valid, &mut rh);
-            for i in 0..NR {
-                jac[i][j] = (rh[i] - r[i]) / h;
-            }
-        }
+        let jac = jacobian(model, &x, bands, ln_meas, valid, &r);
         let mut jtj = [[0.0f32; NP]; NP];
         let mut jtr = [0.0f32; NP];
         for i in 0..NR {
@@ -217,16 +302,20 @@ fn lm(model: Model, x0: [f32; NP], bands: &[Band; N_LED], ln_meas: &[f32; N_CH],
             clamp_x(model, &mut xn);
             let mut rn = [0.0f32; NR];
             residuals(model, &xn, bands, ln_meas, valid, &mut rn);
+            evals += 1;
             let cn = cost(&rn);
             if cn < c {
                 let gain = c - cn;
+                // D: also stop once the accepted step is negligible (fit units; 1e-4 in
+                // the bilirubin parameter is 0.005 µmol/L). C keeps its original rule.
+                let tiny_step = matches!(model, Model::Lut(_)) && (0..NP).all(|k| (xn[k] - x[k]).abs() < STEP_TOL);
                 x = xn;
                 r = rn;
                 c = cn;
                 lambda = if lambda / 3.0 > 1e-7 { lambda / 3.0 } else { 1e-7 };
                 improved = true;
-                if gain < 1e-7 * (c + 1e-12) {
-                    return (x, c, iters);
+                if gain < 1e-7 * (c + 1e-12) || tiny_step {
+                    return (x, c, iters, evals);
                 }
                 break;
             }
@@ -236,7 +325,7 @@ fn lm(model: Model, x0: [f32; NP], bands: &[Band; N_LED], ln_meas: &[f32; N_CH],
             break;
         }
     }
-    (x, c, iters)
+    (x, c, iters, evals)
 }
 
 /// Algorithm C: fit the diffusion model to calibrated reflectances
@@ -274,10 +363,36 @@ pub fn fit_spectrum_with(model: Model, r_meas: &[f32; N_CH]) -> FitResult {
     const STARTS_LN_MEL: [f32; 3] = [-7.4, -5.5, -4.2]; // m ≈ 0.0006, 0.004, 0.015 mm
     let mut best: Option<([f32; NP], f32, u32)> = None;
     let mut total_iters = 0;
-    for &lm0 in STARTS_LN_MEL.iter() {
+    let mut total_evals = 0;
+    // D: one LM run, from the start with the lowest initial cost (3 model
+    // evaluations instead of 3 full fits). On 1000 noisy fits to the
+    // independent MC library (examples/fit_bench) this cut iterations from 33.8
+    // to 9.0 per fit; bilirubin RMS error 2.198 vs 2.205 µmol/L, 62 fits
+    // ending > 0.5 µmol/L apart (other local minimum), no change in bias
+    // beyond 0.12 µmol/L in any melanin band. C keeps all three runs.
+    let mut starts: &[f32] = &STARTS_LN_MEL;
+    let mut pick = [0.0f32; 1];
+    if let Model::Lut(_) = model {
+        let mut bc = f32::INFINITY;
+        for &lm0 in STARTS_LN_MEL.iter() {
+            let mut x0 = [lm0, PRIOR_LN_FBLOOD, PRIOR_LOGIT_SO2, 0.4, 1.1, 0.0];
+            clamp_x(model, &mut x0);
+            let mut r0 = [0.0f32; NR];
+            residuals(model, &x0, &bands, &ln_meas, &valid, &mut r0);
+            total_evals += 1;
+            let c0 = cost(&r0);
+            if c0 < bc {
+                bc = c0;
+                pick[0] = lm0;
+            }
+        }
+        starts = &pick;
+    }
+    for &lm0 in starts.iter() {
         let x0 = [lm0, PRIOR_LN_FBLOOD, PRIOR_LOGIT_SO2, 0.4, 1.1, 0.0];
-        let (x, c, it) = lm(model, x0, &bands, &ln_meas, &valid);
+        let (x, c, it, ev) = lm(model, x0, &bands, &ln_meas, &valid);
         total_iters += it;
+        total_evals += ev;
         if best.map_or(true, |b| c < b.1) {
             best = Some((x, c, it));
         }
@@ -296,6 +411,7 @@ pub fn fit_spectrum_with(model: Model, r_meas: &[f32; N_CH]) -> FitResult {
         params: x_to_params(model, &x),
         rms,
         iters: total_iters,
+        evals: total_evals,
         ok: n_valid >= NP + 2 && rms.is_finite() && rms < 0.2,
     }
 }

@@ -1,5 +1,5 @@
 //! Cycle profile of the firmware by function (PC histogram + symbol table).
-//! Usage: profile [mc-b|diffusion|...] [melanin] [tsb]
+//! Usage: profile [mc-b|diffusion|...] [melanin] [tsb] [im|fpu|path]
 use tcb_emu::cpu::Cpu;
 use tcb_emu::soc::{Afe, DeviceModel, Soc};
 use tcb_emu::tissue::Subject;
@@ -7,11 +7,11 @@ fn main() {
     let a: Vec<String> = std::env::args().collect();
     let truth = tcb_emu::parse_truth(a.get(1).map(|s| s.as_str()).unwrap_or("mc-b")).unwrap();
     let s = Subject { f_mel: a.get(2).map(|v| v.parse().unwrap()).unwrap_or(0.2), tsb_mg_dl: a.get(3).map(|v| v.parse().unwrap()).unwrap_or(15.0), ..Subject::default() };
-    let fw = tcb_emu::DEFAULT_FIRMWARE;
+    let fw = tcb_emu::firmware_path(a.get(4).map(|s| s.as_str()).unwrap_or("im"));
     let image = tcb_emu::elf::load_file(fw).unwrap();
     let afe = Afe::new(s, DeviceModel::ideal(), 1, &truth);
     let mut soc = Soc::new(image.ram.clone(), afe, [0xffff_ffff; 16]);
-    let mut cpu = Cpu::new(image.entry);
+    let mut cpu = Cpu::with_isa(image.entry, tcb_emu::cpu::Isa::from_elf_flags(image.flags));
     let mut hist = std::collections::HashMap::<u32, u64>::new();
     let mut entries = std::collections::HashMap::<u32, u64>::new();
     let mut last = 0u32;

@@ -1,10 +1,12 @@
-# Virtual TcB meter: RV32IM firmware + emulator + population sweeps.
-.PHONY: all firmware emu test run sweep sweep-device sweep-all mc-library lut clean
+# Virtual TcB meter: RISC-V firmware + emulator + population sweeps.
+.PHONY: check-rvc all firmware emu test run sweep sweep-device sweep-all mc-library lut clean
 
 all: firmware emu
 
+# Two builds of the same firmware: RV32IM (soft-float) and RV32IMAFC (hardware FPU).
 firmware:
 	cd firmware && cargo build --release
+	cd firmware && cargo build --release --target riscv32imafc-unknown-none-elf
 
 emu:
 	cargo build --release
@@ -22,17 +24,20 @@ run: all
 #         mc-b       Monte Carlo skin, same structure, independent photons (the fair test of D)
 #         mc-alt     Monte Carlo skin with a different structure (dermis, g, fat)
 # MC libraries are built and cached on first use (about 5 minutes each on 4 cores).
+# CORE  = im   soft-float RV32IM build (default)
+#         fpu  RV32IMAFC build; same readings, fewer cycles (results go to results/<truth>-fpu)
 TRUTH ?= diffusion
-OUT = results/$(TRUTH)
+CORE ?= im
+OUT = results/$(TRUTH)$(if $(filter fpu,$(CORE)),-fpu,)
 
 sweep: all
-	./target/release/tcb-sweep calibrate --truth $(TRUTH) --n 300 --out $(OUT)/factory.cal
-	./target/release/tcb-sweep evaluate --truth $(TRUTH) --n 200 --cal $(OUT)/factory.cal --csv $(OUT)/sweep.csv
+	./target/release/tcb-sweep calibrate --truth $(TRUTH) --n 300 --fw $(CORE) --out $(OUT)/factory.cal
+	./target/release/tcb-sweep evaluate --truth $(TRUTH) --n 200 --fw $(CORE) --cal $(OUT)/factory.cal --csv $(OUT)/sweep.csv
 
 # Same, with the tissue/serum bilirubin ratio fixed: device error only.
 sweep-device: all
-	./target/release/tcb-sweep calibrate --truth $(TRUTH) --n 300 --k 0.12 --out $(OUT)-device-only/factory.cal
-	./target/release/tcb-sweep evaluate --truth $(TRUTH) --n 200 --k 0.12 --cal $(OUT)-device-only/factory.cal --csv $(OUT)-device-only/sweep.csv
+	./target/release/tcb-sweep calibrate --truth $(TRUTH) --n 300 --k 0.12 --fw $(CORE) --out $(OUT)-device-only/factory.cal
+	./target/release/tcb-sweep evaluate --truth $(TRUTH) --n 200 --k 0.12 --fw $(CORE) --cal $(OUT)-device-only/factory.cal --csv $(OUT)-device-only/sweep.csv
 
 sweep-all:
 	$(MAKE) sweep sweep-device TRUTH=mc-b
@@ -53,3 +58,8 @@ lut:
 clean:
 	cargo clean
 	cd firmware && cargo clean
+
+# Cross-check the emulator's compressed-instruction decoder against LLVM's disassembler.
+check-rvc: firmware
+	cargo build --release -p tcb-emu --example rvc_expand
+	python3 tools/check_rvc.py

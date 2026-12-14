@@ -149,7 +149,7 @@ fn calibrate() {
     let fixed_k = parse_k(&a["k"]);
     let truth = tcb_emu::parse_truth(&a["truth"]).unwrap_or_else(|e| panic!("{e}"));
     let n: usize = a["n"].parse().unwrap();
-    let image = elf::load_file(&a["fw"]).unwrap_or_else(|e| panic!("{e}"));
+    let image = elf::load_file(tcb_emu::firmware_path(&a["fw"])).unwrap_or_else(|e| panic!("{e}"));
     let mut rng = Rng::new(a["seed"].parse().unwrap());
     let jobs: Vec<Job> = (0..n).map(|i| Job { group: 0, subject: sample(&mut rng, (GROUPS[0].1, GROUPS[0].2), fixed_k), seed: 10_000 + i as u64 }).collect();
     eprintln!("factory calibration on {n} light-skinned virtual babies (melanosome {}–{})", GROUPS[0].1, GROUPS[0].2);
@@ -191,7 +191,7 @@ fn evaluate() {
     let fixed_k = parse_k(&a["k"]);
     let truth = tcb_emu::parse_truth(&a["truth"]).unwrap_or_else(|e| panic!("{e}"));
     let n: usize = a["n"].parse().unwrap();
-    let image = elf::load_file(&a["fw"]).unwrap_or_else(|e| panic!("{e}"));
+    let image = elf::load_file(tcb_emu::firmware_path(&a["fw"])).unwrap_or_else(|e| panic!("{e}"));
     let cal = load_calibration(&a["cal"]).unwrap_or_else(|e| panic!("{e} (run `tcb-sweep calibrate` first)"));
     let mut rng = Rng::new(a["seed"].parse().unwrap());
     let mut jobs = Vec::new();
@@ -265,9 +265,10 @@ a_ok,b_ok,fit_m_mel,fit_rms,fit_ok,fit_cycles,fit_d_m_mel,fit_d_t_epi,fit_d_rms,
         println!("{line}");
         md += &mdl;
     }
+    let core = tcb_emu::cpu::Isa::from_elf_flags(image.flags).name();
     println!("\nruns: {}  crashed: {crashed}  fit C flagged: {fit_failed}  fit D flagged: {fit_d_failed}  ADC saturated: {saturated}  weak channel dropped: {low_signal}", outs.len());
     println!("firmware vs host lock-step (tissue bilirubin, C and D): max |diff| = {max_lock:.2e} umol/L");
-    println!("spectral fits on the MCU: median C {med_c} cycles = {:.0} ms, D {med_d} cycles = {:.0} ms at 64 MHz (soft-float, cycle model ASSUMED)", ms(med_c), ms(med_d));
+    println!("spectral fits on the MCU: median C {med_c} cycles = {:.0} ms, D {med_d} cycles = {:.0} ms at 64 MHz ({core}, cycle model ASSUMED)", ms(med_c), ms(med_d));
     println!("emulated {:.2e} RISC-V instructions in {secs:.1} s ({:.0} MIPS)", instr as f64, instr as f64 / secs / 1e6);
     println!("wrote {}", a["csv"]);
 
@@ -276,7 +277,7 @@ a_ok,b_ok,fit_m_mel,fit_rms,fit_ok,fit_cycles,fit_d_m_mel,fit_d_t_epi,fit_d_rms,
 Error = device reading − true TSB (mg/dL), over runs where the algorithm gave a reading. \">3\" = share with |error| > 3 mg/dL; \"none\" = share with no reading.\n\n{md}\n\
 runs: {}, crashed: {crashed}, fit C flagged: {fit_failed}, fit D flagged: {fit_d_failed}, ADC saturated: {saturated}, weak channel dropped: {low_signal}  \n\
 firmware/host lock-step max |diff| (C and D): {max_lock:.2e} µmol/L  \n\
-median fit time on the emulated MCU (64 MHz, assumed cycle model): C {med_c} cycles ({:.0} ms), D {med_d} cycles ({:.0} ms)\n",
+median fit time on the emulated MCU ({core}, 64 MHz, assumed cycle model): C {med_c} cycles ({:.0} ms), D {med_d} cycles ({:.0} ms)\n",
         a["seed"], a["k"], truth.name(), a["cal"], outs.len(), ms(med_c), ms(med_d));
     let md_path = std::path::Path::new(&a["csv"]).with_file_name("summary.md");
     std::fs::write(&md_path, summary).expect("write summary");

@@ -39,6 +39,17 @@ pub fn parse_truth(name: &str) -> Result<Truth, String> {
 
 /// Default firmware location (after `cargo build --release` in `firmware/`).
 pub const DEFAULT_FIRMWARE: &str = "firmware/target/riscv32im-unknown-none-elf/release/tcb-firmware";
+/// The same firmware built for a core with a single-precision FPU (RV32IMAFC).
+pub const FPU_FIRMWARE: &str = "firmware/target/riscv32imafc-unknown-none-elf/release/tcb-firmware";
+
+/// `--fw` value: a path, or the shorthands `im` (soft-float) and `fpu`.
+pub fn firmware_path(arg: &str) -> &str {
+    match arg {
+        "im" | "soft" => DEFAULT_FIRMWARE,
+        "fpu" | "imafc" => FPU_FIRMWARE,
+        p => p,
+    }
+}
 
 pub struct RunConfig {
     pub subject: Subject,
@@ -81,7 +92,7 @@ pub fn run(image: &elf::Image, cfg: &RunConfig) -> RunOutput {
     let nvm = cfg.calibration.map(|c| c.to_nvm()).unwrap_or([0xffff_ffff; map::NVM_WORDS]);
     let mut soc = Soc::new(image.ram.clone(), afe, nvm);
     soc.echo_uart = cfg.echo_uart;
-    let mut cpu = Cpu::new(image.entry);
+    let mut cpu = Cpu::with_isa(image.entry, cpu::Isa::from_elf_flags(image.flags));
     let exit = loop {
         if let Err(t) = cpu.step(&mut soc) {
             break t;
