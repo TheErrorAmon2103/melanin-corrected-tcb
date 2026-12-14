@@ -1,0 +1,10 @@
+# factory calibration (monte-carlo (nominal skin, seed 77000001) truth): 300 light-skinned virtual babies, seed 1000; valid readings used A/B/C/D = 300/300/295/300
+# TSB [mg/dL] = slope * raw_index + intercept
+a_slope = 18.241827
+a_intercept = -14.787511
+b_slope = 30.742939
+b_intercept = -11.8734
+c_slope = 0.7942627
+c_intercept = 1.0361675
+d_slope = 0.4534514
+d_intercept = 0.7577614

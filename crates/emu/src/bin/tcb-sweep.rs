@@ -1,17 +1,18 @@
 //! Population experiments on the emulated meter.
 //!
 //! ```text
-//! tcb-sweep calibrate [--n N] [--out cal/factory.cal] [--seed S] [--k vary|K] [--truth diffusion|mc]
+//! tcb-sweep calibrate [--n N] [--out cal/factory.cal] [--seed S] [--k vary|K] [--truth diffusion|mc|mc-b|mc-alt]
 //!     Factory calibration on LIGHT-SKINNED virtual babies only.
 //! tcb-sweep evaluate  [--n N_PER_GROUP] [--cal cal/factory.cal] [--csv results/sweep.csv] [--seed S] [--k vary|K]
-//!                     [--truth diffusion|mc]
-//!     Error of algorithms A, B, C per skin-tone group.
+//!                     [--truth diffusion|mc|mc-b|mc-alt]
+//!     Error of algorithms A, B, C, D per skin-tone group.
 //! ```
 //! Every virtual baby is a full boot of the RISC-V firmware in the emulator.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use tcb_core::algo::{Calibration, Linear};
-use tcb_core::fit::fit_spectrum;
+use tcb_core::fit::{fit_spectrum, fit_spectrum_lut};
+use tcb_core::lut::Lut;
 use tcb_core::hw::res;
 use tcb_emu::rng::Rng;
 use tcb_emu::soc::DeviceModel;
@@ -82,7 +83,7 @@ fn run_all(image: &elf::Image, jobs: &[Job], cal: Option<Calibration>, truth: &T
                     noise_seed: j.seed,
                     calibration: cal,
                     echo_uart: false,
-                    max_instructions: 2_000_000_000,
+                    max_instructions: 8_000_000_000,
                 });
                 **slots[i].lock().unwrap() = Some(r);
                 let d = done.fetch_add(1, Ordering::Relaxed) + 1;
@@ -97,13 +98,18 @@ fn run_all(image: &elf::Image, jobs: &[Job], cal: Option<Calibration>, truth: &T
     out.into_iter().map(Option::unwrap).collect()
 }
 
-/// Did algorithm `alg` (0 = A, 1 = B, 2 = C) produce a reading?
+/// Raw index and calibrated TSB of each algorithm in the result mailbox.
+const RAW: [usize; 4] = [res::IDX_A, res::IDX_B, res::C_BILI_UM, res::C_BILI_D];
+const TSB: [usize; 4] = [res::TSB_A, res::TSB_B, res::TSB_C, res::TSB_D];
+
+/// Did algorithm `alg` (0 = A … 3 = D) produce a reading?
 fn valid(o: &RunOutput, alg: usize) -> bool {
     let st = o.status();
     o.ok() && match alg {
         0 => st & res::ST_A_INVALID == 0,
         1 => st & res::ST_B_INVALID == 0,
-        _ => st & res::ST_FIT_FAILED == 0,
+        2 => st & res::ST_FIT_FAILED == 0,
+        _ => st & res::ST_FIT_D_FAILED == 0,
     }
 }
 
@@ -116,11 +122,12 @@ fn linfit(x: &[f64], y: &[f64]) -> Linear {
     Linear { slope: slope as f32, intercept: (my - slope * mx) as f32 }
 }
 
-/// Lock-step check: re-run the spectral fit natively on the host from the
-/// firmware's own reflectances. Returns |firmware − host| in µmol/L.
-fn lockstep_diff(o: &RunOutput) -> f32 {
-    let host = fit_spectrum(&o.r_meas());
-    (host.params.c_bili_um - o.f(res::C_BILI_UM)).abs()
+/// Lock-step check: re-run both spectral fits natively on the host from the
+/// firmware's own reflectances. Returns max |firmware − host| in µmol/L.
+fn lockstep_diff(o: &RunOutput, lut: &Lut) -> f32 {
+    let c = fit_spectrum(&o.r_meas());
+    let d = fit_spectrum_lut(&o.r_meas(), lut);
+    (c.params.c_bili_um - o.f(res::C_BILI_UM)).abs().max((d.params.c_bili_um - o.f(res::C_BILI_D)).abs())
 }
 
 fn parse_args(defaults: &[(&str, &str)]) -> std::collections::HashMap<String, String> {
@@ -148,19 +155,19 @@ fn calibrate() {
     eprintln!("factory calibration on {n} light-skinned virtual babies (melanosome {}–{})", GROUPS[0].1, GROUPS[0].2);
     let outs = run_all(&image, &jobs, None, &truth);
 
-    let mut x = [Vec::new(), Vec::new(), Vec::new()];
-    let mut y = [Vec::new(), Vec::new(), Vec::new()];
+    let mut x: [Vec<f64>; 4] = Default::default();
+    let mut y: [Vec<f64>; 4] = Default::default();
     for (j, o) in jobs.iter().zip(&outs) {
-        for (alg, idx) in [res::IDX_A, res::IDX_B, res::C_BILI_UM].into_iter().enumerate() {
+        for (alg, idx) in RAW.into_iter().enumerate() {
             if valid(o, alg) {
                 x[alg].push(o.f(idx) as f64);
                 y[alg].push(j.subject.tsb_mg_dl as f64);
             }
         }
     }
-    let cal = Calibration { a: linfit(&x[0], &y[0]), b: linfit(&x[1], &y[1]), c: linfit(&x[2], &y[2]) };
-    let header = format!("factory calibration ({} truth): {n} light-skinned virtual babies, seed {}; valid readings used A/B/C = {}/{}/{}",
-        truth.name(), a["seed"], y[0].len(), y[1].len(), y[2].len());
+    let cal = Calibration { a: linfit(&x[0], &y[0]), b: linfit(&x[1], &y[1]), c: linfit(&x[2], &y[2]), d: linfit(&x[3], &y[3]) };
+    let header = format!("factory calibration ({} truth): {n} light-skinned virtual babies, seed {}; valid readings used A/B/C/D = {}/{}/{}/{}",
+        truth.name(), a["seed"], y[0].len(), y[1].len(), y[2].len(), y[3].len());
     if let Some(dir) = std::path::Path::new(&a["out"]).parent() {
         std::fs::create_dir_all(dir).ok();
     }
@@ -202,63 +209,75 @@ fn evaluate() {
     if let Some(dir) = std::path::Path::new(&a["csv"]).parent() {
         std::fs::create_dir_all(dir).ok();
     }
-    let mut csv = String::from("group,f_mel,t_epi_mm,f_blood,s_o2,a_scat,b_scat,k_partition,tsb_true,tsb_a,tsb_b,tsb_c,fit_m_mel,fit_rms,fit_ok,fit_cycles,total_cycles\n");
+    let mut csv = String::from("group,f_mel,t_epi_mm,f_blood,s_o2,a_scat,b_scat,k_partition,tsb_true,tsb_a,tsb_b,tsb_c,tsb_d,\
+a_ok,b_ok,fit_m_mel,fit_rms,fit_ok,fit_cycles,fit_d_m_mel,fit_d_t_epi,fit_d_rms,fit_d_ok,fit_d_cycles,total_cycles\n");
     for (j, o) in jobs.iter().zip(&outs) {
         let s = &j.subject;
-        csv += &format!("{},{:.4},{:.4},{:.4},{:.3},{:.3},{:.3},{:.4},{:.2},{:.2},{:.2},{:.2},{:.5},{:.4},{},{},{}\n",
+        csv += &format!("{},{:.4},{:.4},{:.4},{:.3},{:.3},{:.3},{:.4},{:.2},{:.2},{:.2},{:.2},{:.2},{},{},{:.5},{:.4},{},{},{:.5},{:.4},{:.4},{},{},{}\n",
             j.group, s.f_mel, s.t_epi_mm, s.f_blood, s.s_o2, s.a_scat, s.b_scat, s.k_partition, s.tsb_mg_dl,
-            o.f(res::TSB_A), o.f(res::TSB_B), o.f(res::TSB_C), o.f(res::M_MEL), o.f(res::FIT_RMS),
-            (o.status() & res::ST_FIT_FAILED == 0) as u8, o.result[res::FIT_CYCLES], o.result[res::TOTAL_CYCLES]);
+            o.f(res::TSB_A), o.f(res::TSB_B), o.f(res::TSB_C), o.f(res::TSB_D), valid(o, 0) as u8, valid(o, 1) as u8,
+            o.f(res::M_MEL), o.f(res::FIT_RMS), valid(o, 2) as u8, o.result[res::FIT_CYCLES],
+            o.f(res::M_MEL_D), o.f(res::T_EPI_D), o.f(res::FIT_D_RMS), valid(o, 3) as u8, o.result[res::FIT_D_CYCLES],
+            o.result[res::TOTAL_CYCLES]);
     }
     std::fs::write(&a["csv"], csv).expect("write csv");
 
     let crashed = outs.iter().filter(|o| !o.ok()).count();
     let fit_failed = outs.iter().filter(|o| o.status() & res::ST_FIT_FAILED != 0).count();
+    let fit_d_failed = outs.iter().filter(|o| o.status() & res::ST_FIT_D_FAILED != 0).count();
+    let lut_bytes = std::fs::read(tcb_emu::mc_lut::LUT_PATH).expect("lookup table");
+    let lut = Lut::parse(&lut_bytes).expect("lookup table");
     let low_signal = outs.iter().filter(|o| o.status() & res::ST_LOW_SIGNAL != 0).count();
     let saturated = outs.iter().filter(|o| o.status() & res::ST_SATURATED != 0).count();
-    let max_lock = outs.iter().filter(|o| o.ok()).map(lockstep_diff).fold(0.0f32, f32::max);
-    let fit_cyc: Vec<u32> = outs.iter().map(|o| o.result[res::FIT_CYCLES]).collect();
+    let max_lock = outs.iter().filter(|o| o.ok()).map(|o| lockstep_diff(o, &lut)).fold(0.0f32, f32::max);
+    let median = |idx: usize| {
+        let mut v: Vec<u32> = outs.iter().map(|o| o.result[idx]).collect();
+        v.sort_unstable();
+        v[v.len() / 2]
+    };
+    let (med_c, med_d) = (median(res::FIT_CYCLES), median(res::FIT_D_CYCLES));
+    let ms = |c: u32| c as f64 / tcb_core::hw::CORE_HZ as f64 * 1e3;
     let instr: u64 = outs.iter().map(|o| o.instret).sum();
 
     println!("\nTcB error (device − true TSB, mg/dL) by skin-tone group. Calibrated on light skin only.");
     println!("Statistics use only runs where the algorithm gave a reading; 'none' = share of babies with no reading.\n");
-    println!("{:<22}| {:^29} | {:^29} | {:^29} |", "melanosome fraction", "A  1-path 2-lambda", "B  2-path 2-lambda", "C  spectral fit");
+    println!("{:<22}| {:^29} | {:^29} | {:^29} | {:^29} |", "melanosome fraction", "A  1-path 2-lambda", "B  2-path 2-lambda", "C  diffusion fit", "D  MC-table fit");
     let sub = format!("{:>6} {:>5} {:>7} {:>6}", "bias", "SD", ">3mg/dL", "none");
-    println!("{:<22}| {sub} | {sub} | {sub} |", "");
-    println!("{}", "-".repeat(22 + 3 * 32 + 1));
-    let mut md = String::from("| melanosome fraction | A bias | A SD | A >3 | A none | B bias | B SD | B >3 | B none | C bias | C SD | C >3 | C none | C bias, TSB≥15 |\n|---|---|---|---|---|---|---|---|---|---|---|---|---|---|\n");
+    println!("{:<22}| {sub} | {sub} | {sub} | {sub} |", "");
+    println!("{}", "-".repeat(22 + 4 * 32 + 1));
+    let mut md = String::from("| melanosome fraction | A bias | A SD | A >3 | A none | B bias | B SD | B >3 | B none | C bias | C SD | C >3 | C none | D bias | D SD | D >3 | D none | C bias, TSB≥15 | D bias, TSB≥15 |\n|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|\n");
     for (g, &(name, _, _)) in GROUPS.iter().enumerate() {
         let sel: Vec<(&Job, &RunOutput)> = jobs.iter().zip(&outs).filter(|(j, _)| j.group == g).collect();
         let mut line = format!("{name:<22}|");
         let mut mdl = format!("| {} |", name.trim());
-        for (alg, idx) in [res::TSB_A, res::TSB_B, res::TSB_C].into_iter().enumerate() {
+        for (alg, idx) in TSB.into_iter().enumerate() {
             let e: Vec<f64> = sel.iter().filter(|(_, o)| valid(o, alg)).map(|(j, o)| (o.f(idx) - j.subject.tsb_mg_dl) as f64).collect();
             let none = 100.0 * (sel.len() - e.len()) as f64 / sel.len() as f64;
             let (b, sd, o3) = stats(&e);
             line += &format!(" {b:>+6.2} {sd:>5.2} {o3:>6.1}% {none:>5.1}% |");
             mdl += &format!(" {b:+.2} | {sd:.2} | {o3:.1}% | {none:.1}% |");
         }
-        let high: Vec<f64> = sel.iter().filter(|(j, o)| valid(o, 2) && j.subject.tsb_mg_dl >= 15.0).map(|(j, o)| (o.f(res::TSB_C) - j.subject.tsb_mg_dl) as f64).collect();
-        mdl += &format!(" {:+.2} |\n", stats(&high).0);
+        let high = |alg: usize| -> f64 {
+            let e: Vec<f64> = sel.iter().filter(|(j, o)| valid(o, alg) && j.subject.tsb_mg_dl >= 15.0).map(|(j, o)| (o.f(TSB[alg]) - j.subject.tsb_mg_dl) as f64).collect();
+            stats(&e).0
+        };
+        mdl += &format!(" {:+.2} | {:+.2} |\n", high(2), high(3));
         println!("{line}");
         md += &mdl;
     }
-    let mut sorted = fit_cyc.clone();
-    sorted.sort_unstable();
-    let median_ms = sorted[sorted.len() / 2] as f64 / tcb_core::hw::CORE_HZ as f64 * 1e3;
-    println!("\nruns: {}  crashed: {crashed}  fit flagged: {fit_failed}  ADC saturated: {saturated}  weak channel dropped: {low_signal}", outs.len());
-    println!("firmware vs host lock-step (tissue bilirubin): max |diff| = {max_lock:.2e} umol/L");
-    println!("spectral fit on the MCU: median {} cycles = {median_ms:.0} ms at 64 MHz (soft-float, cycle model ASSUMED)", sorted[sorted.len() / 2]);
+    println!("\nruns: {}  crashed: {crashed}  fit C flagged: {fit_failed}  fit D flagged: {fit_d_failed}  ADC saturated: {saturated}  weak channel dropped: {low_signal}", outs.len());
+    println!("firmware vs host lock-step (tissue bilirubin, C and D): max |diff| = {max_lock:.2e} umol/L");
+    println!("spectral fits on the MCU: median C {med_c} cycles = {:.0} ms, D {med_d} cycles = {:.0} ms at 64 MHz (soft-float, cycle model ASSUMED)", ms(med_c), ms(med_d));
     println!("emulated {:.2e} RISC-V instructions in {secs:.1} s ({:.0} MIPS)", instr as f64, instr as f64 / secs / 1e6);
     println!("wrote {}", a["csv"]);
 
     let summary = format!(
         "# Sweep summary\n\nGenerated by `tcb-sweep evaluate --n {n} --seed {} --k {} --truth {}` with calibration `{}`.\n\
 Error = device reading − true TSB (mg/dL), over runs where the algorithm gave a reading. \">3\" = share with |error| > 3 mg/dL; \"none\" = share with no reading.\n\n{md}\n\
-runs: {}, crashed: {crashed}, fit flagged: {fit_failed}, ADC saturated: {saturated}, weak channel dropped: {low_signal}  \n\
-firmware/host lock-step max |diff|: {max_lock:.2e} µmol/L  \n\
-median spectral-fit time on the emulated MCU: {} cycles ({median_ms:.0} ms at 64 MHz, assumed cycle model)\n",
-        a["seed"], a["k"], truth.name(), a["cal"], outs.len(), sorted[sorted.len() / 2]);
+runs: {}, crashed: {crashed}, fit C flagged: {fit_failed}, fit D flagged: {fit_d_failed}, ADC saturated: {saturated}, weak channel dropped: {low_signal}  \n\
+firmware/host lock-step max |diff| (C and D): {max_lock:.2e} µmol/L  \n\
+median fit time on the emulated MCU (64 MHz, assumed cycle model): C {med_c} cycles ({:.0} ms), D {med_d} cycles ({:.0} ms)\n",
+        a["seed"], a["k"], truth.name(), a["cal"], outs.len(), ms(med_c), ms(med_d));
     let md_path = std::path::Path::new(&a["csv"]).with_file_name("summary.md");
     std::fs::write(&md_path, summary).expect("write summary");
     println!("wrote {}", md_path.display());
@@ -269,7 +288,7 @@ fn main() {
         Some("calibrate") => calibrate(),
         Some("evaluate") => evaluate(),
         _ => {
-            eprintln!("usage: tcb-sweep calibrate [--n N] [--out PATH] [--seed S] [--k vary|K] [--truth diffusion|mc]\n       tcb-sweep evaluate [--n N_PER_GROUP] [--cal PATH] [--csv PATH] [--seed S] [--k vary|K] [--truth diffusion|mc]");
+            eprintln!("usage: tcb-sweep calibrate [--n N] [--out PATH] [--seed S] [--k vary|K] [--truth diffusion|mc|mc-b|mc-alt]\n       tcb-sweep evaluate [--n N_PER_GROUP] [--cal PATH] [--csv PATH] [--seed S] [--k vary|K] [--truth diffusion|mc|mc-b|mc-alt]");
             std::process::exit(2);
         }
     }

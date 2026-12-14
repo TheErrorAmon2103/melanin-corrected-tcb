@@ -16,7 +16,7 @@ fn usage() -> ! {
     eprintln!(
         "usage: tcb-emu [--fw PATH] [--cal PATH] [--melanin F(0.01-0.43)] [--tsb MG_DL] \
 [--t-epi MM] [--blood F] [--so2 F] [--scat MM^-1] [--scat-power B] [--path-near P] [--path-far P] [--k K] \
-[--seed N] [--ideal] [--quiet] [--no-cal] [--truth diffusion|mc]"
+[--seed N] [--ideal] [--quiet] [--no-cal] [--truth diffusion|mc|mc-b|mc-alt]"
     );
     std::process::exit(2)
 }
@@ -61,7 +61,7 @@ fn main() {
         eprintln!("error: {e}");
         std::process::exit(1)
     });
-    let cal_path = cal_path.unwrap_or_else(|| Some(format!("results/{}/factory.cal", if truth_name == "mc" { "mc" } else { "diffusion" })));
+    let cal_path = cal_path.unwrap_or_else(|| Some(format!("results/{}/factory.cal", if truth_name == "monte-carlo" { "mc" } else { truth_name.as_str() })));
     let calibration = match &cal_path {
         Some(p) if std::path::Path::new(p).exists() => Some(load_calibration(p).unwrap_or_else(|e| {
             eprintln!("error: {e}");
@@ -83,13 +83,13 @@ fn main() {
     println!("== virtual baby: melanosome fraction {:.3}, epidermis {:.3} mm, TSB {:.1} mg/dL (tissue {:.1} umol/L)",
         s.f_mel, s.t_epi_mm, s.tsb_mg_dl, s.tissue_bili_um());
     println!("== booting firmware {fw}\n");
-    let out = run(&image, &RunConfig { subject: s, truth, device, noise_seed: seed, calibration, echo_uart: !quiet, max_instructions: 2_000_000_000 });
+    let out = run(&image, &RunConfig { subject: s, truth, device, noise_seed: seed, calibration, echo_uart: !quiet, max_instructions: 8_000_000_000 });
 
     println!("\n== exit {:?} after {} instructions / {} cycles ({:.1} ms @ {} MHz), {} ADC conversions",
         out.exit, out.instret, out.cycles, out.cycles as f64 / CORE_HZ as f64 * 1e3, CORE_HZ / 1_000_000, out.conversions);
     if out.ok() && out.status() & res::ST_CAL_PRESENT != 0 {
         let t = s.tsb_mg_dl;
-        for (name, idx) in [("A", res::TSB_A), ("B", res::TSB_B), ("C", res::TSB_C)] {
+        for (name, idx) in [("A", res::TSB_A), ("B", res::TSB_B), ("C", res::TSB_C), ("D", res::TSB_D)] {
             let v = out.f(idx);
             println!("== algorithm {name}: {:5.1} mg/dL   error {:+5.1}", v, v - t);
         }

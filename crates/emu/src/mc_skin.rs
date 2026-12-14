@@ -28,11 +28,27 @@ use tcb_core::hw::{LED_FWHM_NM, LED_NM, N_DET, RHO_MM};
 use tcb_core::spectra::*;
 
 pub const N_TISSUE: f64 = 1.4;
+/// Anisotropy of the white reference cap (the cap is the same object whatever the skin variant).
 pub const G: f64 = 0.8;
-pub const T_DERMIS_MM: f64 = 1.2;
-pub const FAT_SCATTER_RATIO: f64 = 0.4;
-pub const FAT_MUA_MM: f64 = 0.01;
-pub const FAT_BLOOD: f64 = 0.005;
+
+/// Structural assumptions of the skin model. `NOMINAL` is the model the
+/// firmware's lookup table is built from; `ALTERED` is a deliberately
+/// different skin used to test the lookup table out of its own structure.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SkinParams {
+    pub g: f64,
+    pub t_dermis_mm: f64,
+    pub fat_scatter_ratio: f64,
+    pub fat_mua_mm: f64,
+    pub fat_blood: f64,
+}
+
+pub const NOMINAL: SkinParams = SkinParams { g: 0.8, t_dermis_mm: 1.2, fat_scatter_ratio: 0.4, fat_mua_mm: 0.01, fat_blood: 0.005 };
+pub const ALTERED: SkinParams = SkinParams { g: 0.85, t_dermis_mm: 0.9, fat_scatter_ratio: 0.5, fat_mua_mm: 0.02, fat_blood: 0.01 };
+pub const T_DERMIS_MM: f64 = NOMINAL.t_dermis_mm;
+pub const FAT_SCATTER_RATIO: f64 = NOMINAL.fat_scatter_ratio;
+pub const FAT_MUA_MM: f64 = NOMINAL.fat_mua_mm;
+pub const FAT_BLOOD: f64 = NOMINAL.fat_blood;
 /// In-flight absorption per layer (lower bound of every μa the library is asked for).
 pub const MUA0: [f64; 3] = [0.02, 0.02, 0.01];
 pub const R_MAX_MM: f64 = 10.0;
@@ -55,20 +71,25 @@ pub fn detectors() -> Vec<(f64, f64)> {
     RHO_MM.iter().map(|&r| (r as f64 - DET_HALF_WIDTH_MM, r as f64 + DET_HALF_WIDTH_MM)).collect()
 }
 
-fn det_area(det: usize) -> f64 {
+pub fn det_area(det: usize) -> f64 {
     let (lo, hi) = detectors()[det];
     std::f64::consts::PI * (hi * hi - lo * lo)
 }
 
 pub fn skin_medium(t_epi: f64, musp: f64) -> Medium {
-    let mus = musp / (1.0 - G);
+    skin_medium_with(&NOMINAL, t_epi, musp)
+}
+
+pub fn skin_medium_with(p: &SkinParams, t_epi: f64, musp: f64) -> Medium {
+    let g = p.g;
+    let mus = musp / (1.0 - g);
     Medium {
         n_above: 1.0,
         n_below: 1.0,
         layers: vec![
-            Layer { n: N_TISSUE, mua: MUA0[0], mus, g: G, d: t_epi },
-            Layer { n: N_TISSUE, mua: MUA0[1], mus, g: G, d: T_DERMIS_MM },
-            Layer { n: N_TISSUE, mua: MUA0[2], mus: FAT_SCATTER_RATIO * mus, g: G, d: f64::INFINITY },
+            Layer { n: N_TISSUE, mua: MUA0[0], mus, g, d: t_epi },
+            Layer { n: N_TISSUE, mua: MUA0[1], mus, g, d: p.t_dermis_mm },
+            Layer { n: N_TISSUE, mua: MUA0[2], mus: p.fat_scatter_ratio * mus, g, d: f64::INFINITY },
         ],
     }
 }
@@ -114,8 +135,12 @@ impl NodeTable {
     }
 
     pub fn build_with_rmax(t_epi: f64, musp: f64, n_photons: u64, seed: u64, r_max: f64) -> Self {
+        Self::build_full(&NOMINAL, t_epi, musp, n_photons, seed, r_max)
+    }
+
+    pub fn build_full(p: &SkinParams, t_epi: f64, musp: f64, n_photons: u64, seed: u64, r_max: f64) -> Self {
         let opt = Options { r_max, detectors: detectors(), ..Options::default() };
-        let t = simulate_parallel(&skin_medium(t_epi, musp), &opt, n_photons, seed);
+        let t = simulate_parallel(&skin_medium_with(p, t_epi, musp), &opt, n_photons, seed);
         let mut det: [DetTable; N_DET] = Default::default();
         for p in &t.detected {
             let d = &mut det[p.det as usize];
@@ -145,6 +170,8 @@ impl NodeTable {
 }
 
 pub struct SkinLibrary {
+    pub params: SkinParams,
+    pub seed: u64,
     pub photons_per_node: u64,
     /// index = it * N_S + is
     pub nodes: Vec<NodeTable>,
@@ -152,10 +179,16 @@ pub struct SkinLibrary {
     pub reference: [f64; N_DET],
 }
 
-const MAGIC: &[u8; 8] = b"TCBMC001";
+/// v1 files carry no structure/seed (they are NOMINAL, `SEED_A`); v2 files do.
+const MAGIC_V1: &[u8; 8] = b"TCBMC001";
+const MAGIC: &[u8; 8] = b"TCBMC002";
 
 impl SkinLibrary {
     pub fn build(photons_per_node: u64, seed: u64, progress: bool) -> Self {
+        Self::build_with(&NOMINAL, photons_per_node, seed, progress)
+    }
+
+    pub fn build_with(params: &SkinParams, photons_per_node: u64, seed: u64, progress: bool) -> Self {
         let s = s_nodes();
         let mut nodes = Vec::new();
         for (it, &t) in T_NODES.iter().enumerate() {
@@ -163,7 +196,7 @@ impl SkinLibrary {
                 if progress {
                     eprint!("\r  MC skin library: node {}/{}", it * N_S + is + 1, T_NODES.len() * N_S);
                 }
-                nodes.push(NodeTable::build(t, sv, photons_per_node, seed + (it * N_S + is) as u64));
+                nodes.push(NodeTable::build_full(params, t, sv, photons_per_node, seed + (it * N_S + is) as u64, R_MAX_MM));
             }
         }
         if progress {
@@ -184,10 +217,10 @@ impl SkinLibrary {
         for d in 0..N_DET {
             reference[d] /= t.n_photons as f64 * det_area(d);
         }
-        SkinLibrary { photons_per_node, nodes, reference }
+        SkinLibrary { params: *params, seed, photons_per_node, nodes, reference }
     }
 
-    fn node(&self, it: usize, is: usize) -> &NodeTable {
+    pub fn node(&self, it: usize, is: usize) -> &NodeTable {
         &self.nodes[it * N_S + is]
     }
 
@@ -216,6 +249,11 @@ impl SkinLibrary {
         }
         let mut f = std::io::BufWriter::new(std::fs::File::create(path)?);
         f.write_all(MAGIC)?;
+        let p = &self.params;
+        for v in [p.g, p.t_dermis_mm, p.fat_scatter_ratio, p.fat_mua_mm, p.fat_blood] {
+            f.write_all(&v.to_le_bytes())?;
+        }
+        f.write_all(&self.seed.to_le_bytes())?;
         f.write_all(&self.photons_per_node.to_le_bytes())?;
         for r in self.reference {
             f.write_all(&r.to_le_bytes())?;
@@ -238,14 +276,25 @@ impl SkinLibrary {
         let mut b = Vec::new();
         std::fs::File::open(path)?.read_to_end(&mut b)?;
         let bad = || std::io::Error::new(std::io::ErrorKind::InvalidData, "corrupt MC library");
-        if b.len() < 8 || &b[..8] != MAGIC {
+        if b.len() < 8 || (&b[..8] != MAGIC && &b[..8] != MAGIC_V1) {
             return Err(bad());
         }
+        let v2 = &b[..8] == MAGIC;
         let mut o = 8;
         let u64_ = |o: &mut usize| -> std::io::Result<u64> {
             let v = b.get(*o..*o + 8).ok_or_else(bad)?;
             *o += 8;
             Ok(u64::from_le_bytes(v.try_into().unwrap()))
+        };
+        let (params, seed) = if v2 {
+            let mut v = [0.0f64; 5];
+            for x in v.iter_mut() {
+                *x = f64::from_bits(u64_(&mut o)?);
+            }
+            let p = SkinParams { g: v[0], t_dermis_mm: v[1], fat_scatter_ratio: v[2], fat_mua_mm: v[3], fat_blood: v[4] };
+            (p, u64_(&mut o)?)
+        } else {
+            (NOMINAL, SEED_A)
         };
         let photons_per_node = u64_(&mut o)?;
         let mut reference = [0.0; N_DET];
@@ -273,18 +322,23 @@ impl SkinLibrary {
         if nodes.len() != T_NODES.len() * N_S {
             return Err(bad());
         }
-        Ok(SkinLibrary { photons_per_node, nodes, reference })
+        Ok(SkinLibrary { params, seed, photons_per_node, nodes, reference })
     }
 
-    /// Load from `path` if present, else build and save there.
+    /// Load the NOMINAL, `SEED_A` library from `path` if present, else build and save there.
     pub fn load_or_build(path: &std::path::Path, photons_per_node: u64) -> Self {
+        Self::load_or_build_with(path, &NOMINAL, SEED_A, photons_per_node)
+    }
+
+    /// Load from `path` if it holds exactly this structure, seed and photon count; else build and save there.
+    pub fn load_or_build_with(path: &std::path::Path, params: &SkinParams, seed: u64, photons_per_node: u64) -> Self {
         if let Ok(lib) = Self::load(path) {
-            if lib.photons_per_node == photons_per_node {
+            if lib.photons_per_node == photons_per_node && lib.params == *params && lib.seed == seed {
                 return lib;
             }
         }
-        eprintln!("building MC skin library ({} nodes x {photons_per_node} photons) -> {}", T_NODES.len() * N_S, path.display());
-        let lib = Self::build(photons_per_node, 20_261_213, true);
+        eprintln!("building MC skin library ({} nodes x {photons_per_node} photons, {params:?}, seed {seed}) -> {}", T_NODES.len() * N_S, path.display());
+        let lib = Self::build_with(params, photons_per_node, seed, true);
         if let Err(e) = lib.save(path) {
             eprintln!("warning: could not cache MC library: {e}");
         }
@@ -316,8 +370,34 @@ pub fn lagrange3(x: [f64; 3], y: [f64; 3], v: f64) -> f64 {
 pub const DEFAULT_LIBRARY: &str = "target/mc-cache/skin-v1-2M.bin";
 pub const DEFAULT_PHOTONS: u64 = 2_000_000;
 
+/// Seed of the library the firmware lookup table is built from ("mc").
+pub const SEED_A: u64 = 20_261_213;
+/// Independent seed, same structure ("mc-b"): grades the lookup table on photons it never saw.
+pub const SEED_B: u64 = 77_000_001;
+/// Seed of the altered-structure library ("mc-alt").
+pub const SEED_ALT: u64 = 91_000_001;
+
+/// The MC truth libraries by name: (structure, seed, cache file).
+pub fn library_spec(name: &str) -> Option<(SkinParams, u64, &'static str)> {
+    match name {
+        "mc" | "monte-carlo" => Some((NOMINAL, SEED_A, DEFAULT_LIBRARY)),
+        "mc-b" => Some((NOMINAL, SEED_B, "target/mc-cache/skin-nominal-seedB-2M.bin")),
+        "mc-alt" => Some((ALTERED, SEED_ALT, "target/mc-cache/skin-altered-2M.bin")),
+        _ => None,
+    }
+}
+
+pub fn load_library(name: &str) -> Option<SkinLibrary> {
+    let (p, seed, path) = library_spec(name)?;
+    Some(SkinLibrary::load_or_build_with(std::path::Path::new(path), &p, seed, DEFAULT_PHOTONS))
+}
+
 /// Layer absorptions (mm⁻¹) of a subject at wavelength `nm`.
 pub fn layer_mua(s: &crate::tissue::Subject, nm: f32) -> [f64; 3] {
+    layer_mua_with(&NOMINAL, s, nm)
+}
+
+pub fn layer_mua_with(p: &SkinParams, s: &crate::tissue::Subject, nm: f32) -> [f64; 3] {
     let base = mua_skin_baseline(nm) as f64;
     let blood = mua_blood(nm, s.s_o2) as f64;
     let bili = mua_bili(nm, s.tissue_bili_um()) as f64;
@@ -326,7 +406,7 @@ pub fn layer_mua(s: &crate::tissue::Subject, nm: f32) -> [f64; 3] {
     [
         f_mel * mua_melanosome(nm) as f64 + (1.0 - f_mel) * base,
         fb * blood + (1.0 - fb) * base + bili,
-        FAT_MUA_MM + FAT_BLOOD * blood + bili,
+        p.fat_mua_mm + p.fat_blood * blood + bili,
     ]
 }
 
@@ -339,7 +419,7 @@ pub fn subject_reflectance(lib: &SkinLibrary, s: &crate::tissue::Subject, led: u
     while nm <= c + 3.0 * sigma {
         let w = (-0.5 * ((nm - c) / sigma).powi(2)).exp() as f64;
         let musp = (s.a_scat * (nm / 500.0).powf(-s.b_scat)) as f64;
-        num += w * lib.reflectance(det, s.t_epi_mm as f64, musp, layer_mua(s, nm));
+        num += w * lib.reflectance(det, s.t_epi_mm as f64, musp, layer_mua_with(&lib.params, s, nm));
         den += w;
         nm += 2.0;
     }

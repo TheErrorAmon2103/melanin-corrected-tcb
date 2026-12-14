@@ -7,7 +7,8 @@
 //!    conversions at that gain.
 //! 2. Calibrated reflectance  R = (skin − dark_g)/(G · (ref − dark_1)) · R_ref(ρ).
 //!    Channels whose signal is below MIN_SIGNAL_COUNTS are dropped (R = 0).
-//! 3. Run algorithms A, B (two-wavelength) and C (spectral fit).
+//! 3. Run algorithms A, B (two-wavelength), C (spectral fit, diffusion model)
+//!    and D (spectral fit, Monte Carlo lookup table compiled into the image).
 //! 4. Apply the factory calibration from NVM, print a report on the UART,
 //!    write machine-readable results to the result mailbox and stop.
 #![no_std]
@@ -16,6 +17,10 @@
 use core::fmt::Write;
 use tcb_core::algo::{self, Calibration};
 use tcb_core::fit;
+use tcb_core::lut::Lut;
+
+/// Monte Carlo lookup table for algorithm D (built by `make lut`).
+static SKIN_LUT: &[u8] = include_bytes!("../lut/skin_lut.bin");
 use tcb_core::hw::{map, res, ADC_FULL_SCALE, AFE_GAINS, CORE_HZ, LED_NM, MIN_SIGNAL_COUNTS, N_CH, N_DET, N_LED, RHO_MM};
 use tcb_core::optics::reference_reflectance;
 
@@ -102,7 +107,7 @@ fn afe_measure(led: usize, det: usize, mode: u32, gain_code: u32, n: u32) -> f32
 extern "C" fn fw_main() -> ! {
     let t_start = cycles();
     let mut uart = Uart;
-    let _ = writeln!(uart, "TcB-RV v0.1  ({} LEDs x {} detectors)", N_LED, N_DET);
+    let _ = writeln!(uart, "TcB-RV v0.2  ({} LEDs x {} detectors)", N_LED, N_DET);
 
     let mut nvm = [0u32; map::NVM_WORDS];
     for (i, w) in nvm.iter_mut().enumerate() {
@@ -165,6 +170,16 @@ extern "C" fn fw_main() -> ! {
     if !f.ok {
         status |= res::ST_FIT_FAILED;
     }
+    let Some(lut) = Lut::parse(SKIN_LUT) else {
+        let _ = writeln!(uart, "lookup table corrupt");
+        exit(3);
+    };
+    let t_fit_d = cycles();
+    let fd = fit::fit_spectrum_lut(&r, &lut);
+    let fit_d_cycles = cycles().wrapping_sub(t_fit_d);
+    if !fd.ok {
+        status |= res::ST_FIT_D_FAILED;
+    }
 
     result_f32(res::IDX_A, idx_a);
     result_f32(res::IDX_B, idx_b);
@@ -177,20 +192,33 @@ extern "C" fn fw_main() -> ! {
     result_f32(res::FIT_RMS, f.rms);
     result_u32(res::FIT_ITERS, f.iters);
     result_u32(res::FIT_CYCLES, fit_cycles);
+    result_f32(res::C_BILI_D, fd.params.c_bili_um);
+    result_f32(res::FIT_D_RMS, fd.rms);
+    result_u32(res::FIT_D_ITERS, fd.iters);
+    result_u32(res::FIT_D_CYCLES, fit_d_cycles);
+    result_f32(res::M_MEL_D, fd.params.m_mel_mm);
+    result_f32(res::T_EPI_D, fd.params.t_epi_mm);
+    result_f32(res::A_SCAT_D, fd.params.a_scat);
 
     let _ = writeln!(uart, "fit: melanin OD-thickness {:.4} mm, blood {:.3}, SO2 {:.2}, mus'500 {:.2}/mm, near/far path {:.2}",
         f.params.m_mel_mm, f.params.f_blood, f.params.s_o2, f.params.a_scat, f.params.near_path);
     let _ = writeln!(uart, "fit: tissue bilirubin {:.1} umol/L, rms {:.4}, {} iters, {} cycles ({} ms @ {} MHz)",
         f.params.c_bili_um, f.rms, f.iters, fit_cycles, fit_cycles / (CORE_HZ / 1000), CORE_HZ / 1_000_000);
+    let _ = writeln!(uart, "fit D (MC table): melanin OD-thickness {:.4} mm, epidermis {:.3} mm, blood {:.3}, SO2 {:.2}, mus'500 {:.2}/mm",
+        fd.params.m_mel_mm, fd.params.t_epi_mm, fd.params.f_blood, fd.params.s_o2, fd.params.a_scat);
+    let _ = writeln!(uart, "fit D (MC table): tissue bilirubin {:.1} umol/L, rms {:.4}, {} iters, {} cycles ({} ms)",
+        fd.params.c_bili_um, fd.rms, fd.iters, fit_d_cycles, fit_d_cycles / (CORE_HZ / 1000));
 
     // 4. Calibrated output.
     match cal {
         Some(cal) => {
             status |= res::ST_CAL_PRESENT;
             let (a, b, c) = (cal.a.apply(idx_a), cal.b.apply(idx_b), cal.c.apply(f.params.c_bili_um));
+            let d = cal.d.apply(fd.params.c_bili_um);
             result_f32(res::TSB_A, a);
             result_f32(res::TSB_B, b);
             result_f32(res::TSB_C, c);
+            result_f32(res::TSB_D, d);
             let show = |u: &mut Uart, name: &str, v: f32, invalid: bool| {
                 if invalid {
                     let _ = writeln!(u, "TcB  {name}: --- (signal too low, no reading)");
@@ -202,6 +230,8 @@ extern "C" fn fw_main() -> ! {
             show(&mut uart, "B (2-path 2-lambda)", b, status & res::ST_B_INVALID != 0);
             let _ = writeln!(uart, "TcB  C (spectral fit)   : {:5.1} mg/dL{}", c,
                 if f.ok { "" } else { "  [FIT QUALITY LOW]" });
+            let _ = writeln!(uart, "TcB  D (MC-table fit)   : {:5.1} mg/dL{}", d,
+                if fd.ok { "" } else { "  [FIT QUALITY LOW]" });
         }
         None => {
             let _ = writeln!(uart, "no factory calibration in NVM: raw indices A={:.4} B={:.4}", idx_a, idx_b);

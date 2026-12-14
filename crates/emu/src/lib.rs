@@ -9,6 +9,7 @@
 pub mod cpu;
 pub mod elf;
 pub mod mc;
+pub mod mc_lut;
 pub mod mc_skin;
 pub mod rng;
 pub mod soc;
@@ -29,8 +30,10 @@ pub fn mc_truth() -> Truth {
 pub fn parse_truth(name: &str) -> Result<Truth, String> {
     match name {
         "diffusion" => Ok(Truth::Diffusion),
-        "mc" | "monte-carlo" => Ok(mc_truth()),
-        _ => Err(format!("unknown truth model {name:?} (use diffusion or mc)")),
+        _ => match mc_skin::load_library(name) {
+            Some(lib) => Ok(Truth::MonteCarlo(std::sync::Arc::new(lib))),
+            None => Err(format!("unknown truth model {name:?} (use diffusion, mc, mc-b or mc-alt)")),
+        },
     }
 }
 
@@ -97,7 +100,7 @@ pub fn run(image: &elf::Image, cfg: &RunConfig) -> RunOutput {
     }
 }
 
-/// Factory calibration file: `key = value` lines (`a_slope`, `a_intercept`, … `c_intercept`).
+/// Factory calibration file: `key = value` lines (`a_slope`, `a_intercept`, … `d_intercept`).
 pub fn load_calibration(path: &str) -> Result<Calibration, String> {
     let text = std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?;
     let get = |k: &str| -> Result<f32, String> {
@@ -112,13 +115,14 @@ pub fn load_calibration(path: &str) -> Result<Calibration, String> {
         a: Linear { slope: get("a_slope")?, intercept: get("a_intercept")? },
         b: Linear { slope: get("b_slope")?, intercept: get("b_intercept")? },
         c: Linear { slope: get("c_slope")?, intercept: get("c_intercept")? },
+        d: Linear { slope: get("d_slope")?, intercept: get("d_intercept")? },
     })
 }
 
 pub fn save_calibration(path: &str, c: &Calibration, header: &str) -> std::io::Result<()> {
     let body = format!(
-        "# {header}\n# TSB [mg/dL] = slope * raw_index + intercept\na_slope = {}\na_intercept = {}\nb_slope = {}\nb_intercept = {}\nc_slope = {}\nc_intercept = {}\n",
-        c.a.slope, c.a.intercept, c.b.slope, c.b.intercept, c.c.slope, c.c.intercept
+        "# {header}\n# TSB [mg/dL] = slope * raw_index + intercept\na_slope = {}\na_intercept = {}\nb_slope = {}\nb_intercept = {}\nc_slope = {}\nc_intercept = {}\nd_slope = {}\nd_intercept = {}\n",
+        c.a.slope, c.a.intercept, c.b.slope, c.b.intercept, c.c.slope, c.c.intercept, c.d.slope, c.d.intercept
     );
     std::fs::write(path, body)
 }

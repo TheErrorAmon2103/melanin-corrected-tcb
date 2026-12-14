@@ -92,10 +92,13 @@ pub enum Truth {
 }
 
 impl Truth {
-    pub fn name(&self) -> &'static str {
+    pub fn name(&self) -> String {
         match self {
-            Truth::Diffusion => "diffusion",
-            Truth::MonteCarlo(_) => "monte-carlo",
+            Truth::Diffusion => "diffusion".into(),
+            Truth::MonteCarlo(lib) => {
+                let structure = if lib.params == crate::mc_skin::NOMINAL { "nominal" } else { "altered" };
+                format!("monte-carlo ({structure} skin, seed {})", lib.seed)
+            }
         }
     }
 

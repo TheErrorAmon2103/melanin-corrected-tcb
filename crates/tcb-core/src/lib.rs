@@ -6,8 +6,9 @@
 //! * [`hw`]      – hardware description and memory map (single source of truth)
 //! * [`spectra`] – chromophore absorption spectra (OMLC data + Jacques power laws)
 //! * [`optics`]  – two-layer skin reflectance model (diffusion theory)
-//! * [`fit`]     – Levenberg–Marquardt spectral inversion
-//! * [`algo`]    – the three bilirubin algorithms compared by this project
+//! * [`lut`]     – Monte Carlo lookup-table skin model (algorithm D)
+//! * [`fit`]     – Levenberg–Marquardt spectral inversion (diffusion or lookup-table model)
+//! * [`algo`]    – the bilirubin algorithms compared by this project
 #![no_std]
 
 #[cfg(test)]
@@ -16,6 +17,7 @@ extern crate std;
 pub mod algo;
 pub mod fit;
 pub mod hw;
+pub mod lut;
 pub mod optics;
 pub mod spectra;
 pub mod spectra_data;

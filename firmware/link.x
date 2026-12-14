@@ -1,7 +1,7 @@
 /* Single RAM region; the emulator loads every PT_LOAD segment straight into it. */
 MEMORY
 {
-  RAM : ORIGIN = 0x80000000, LENGTH = 512K
+  RAM : ORIGIN = 0x80000000, LENGTH = 2048K
 }
 
 ENTRY(_start)

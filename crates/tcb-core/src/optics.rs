@@ -77,7 +77,11 @@ pub struct ModelParams {
     pub a_scat: f32,
     /// Epidermal path length seen by the NEAR detector relative to the far
     /// one (photons reaching a close detector cross the epidermis more obliquely).
+    /// Algorithm C only (1 for D).
     pub near_path: f32,
+    /// Epidermal thickness, mm: fitted by algorithm D, fixed at
+    /// `T_EPI_ASSUMED_MM` for C (where it only scales the small baseline term).
+    pub t_epi_mm: f32,
 }
 
 /// Dermal absorption, mm⁻¹.
@@ -87,7 +91,7 @@ pub fn mua_dermis(nm: f32, f_blood: f32, s_o2: f32, c_bili_um: f32) -> f32 {
 
 /// Model reflectance at a single wavelength `nm`, separation `rho`.
 pub fn model_reflectance(p: &ModelParams, nm: f32, rho: f32) -> f32 {
-    let od_epi = p.m_mel_mm * mua_melanosome(nm) + T_EPI_ASSUMED_MM * mua_skin_baseline(nm);
+    let od_epi = p.m_mel_mm * mua_melanosome(nm) + p.t_epi_mm * mua_skin_baseline(nm);
     let mua_d = mua_dermis(nm, p.f_blood, p.s_o2, p.c_bili_um);
     m::exp(-2.0 * od_epi) * farrell(rho, mua_d, musp(p.a_scat, B_SCAT_ASSUMED, nm))
 }
@@ -105,6 +109,8 @@ pub struct Line {
     pub bili: f32,
     /// (λ/500)^-b
     pub scat: f32,
+    /// ln of `scat`
+    pub ln_scat: f32,
 }
 
 impl Line {
@@ -117,6 +123,7 @@ impl Line {
             hb: mua_hb(nm),
             bili: mua_bili(nm, 1.0),
             scat: m::pow(nm / 500.0, -B_SCAT_ASSUMED),
+            ln_scat: -B_SCAT_ASSUMED * m::ln(nm / 500.0),
         }
     }
 }
@@ -172,9 +179,31 @@ impl Band {
 pub fn model_reflectance_band(p: &ModelParams, b: &Band, rho: f32, path: f32) -> f32 {
     let mut r = 0.0;
     for l in &b.lines[..b.n] {
-        let od_epi = path * (p.m_mel_mm * l.mel + T_EPI_ASSUMED_MM * l.base);
+        let od_epi = path * (p.m_mel_mm * l.mel + p.t_epi_mm * l.base);
         let mua_d = p.f_blood * (p.s_o2 * l.hbo2 + (1.0 - p.s_o2) * l.hb) + (1.0 - p.f_blood) * l.base + l.bili * p.c_bili_um;
         r += l.w * m::exp(-2.0 * od_epi) * farrell(rho, mua_d, p.a_scat * l.scat);
+    }
+    r
+}
+
+/// Monte Carlo lookup-table model through LED band `b`, both detectors
+/// (algorithm D). Same chromophores as [`model_reflectance_band`]; the
+/// geometry (epidermis, dermis, fat, finite detector) comes from the table.
+/// `p.near_path` is not used: oblique epidermal paths are in the MC photons;
+/// `p.t_epi_mm` (fitted) is.
+pub fn model_reflectance_band_lut(p: &ModelParams, b: &Band, lut: &crate::lut::Lut) -> [f32; crate::hw::N_DET] {
+    let ln_a = m::ln(p.a_scat);
+    let mut r = [0.0; crate::hw::N_DET];
+    for l in &b.lines[..b.n] {
+        let od_epi = p.m_mel_mm * l.mel + p.t_epi_mm * l.base;
+        let blood = p.s_o2 * l.hbo2 + (1.0 - p.s_o2) * l.hb;
+        let bili = l.bili * p.c_bili_um;
+        let mua_d = p.f_blood * blood + (1.0 - p.f_blood) * l.base + bili;
+        let mua_f = crate::lut::FAT_MUA_MM + crate::lut::FAT_BLOOD * blood + bili;
+        let pt = lut.point(p.t_epi_mm, ln_a + l.ln_scat, od_epi, mua_d, mua_f);
+        for (det, rd) in r.iter_mut().enumerate() {
+            *rd += l.w * m::exp(lut.ln_r_at(det, &pt));
+        }
     }
     r
 }
@@ -198,7 +227,7 @@ mod tests {
 
     #[test]
     fn melanin_attenuates_blue_more_than_nir() {
-        let light = ModelParams { m_mel_mm: 0.001, f_blood: 0.02, s_o2: 0.8, c_bili_um: 0.0, a_scat: 3.0, near_path: 1.0 };
+        let light = ModelParams { m_mel_mm: 0.001, f_blood: 0.02, s_o2: 0.8, c_bili_um: 0.0, a_scat: 3.0, near_path: 1.0, t_epi_mm: T_EPI_ASSUMED_MM };
         let dark = ModelParams { m_mel_mm: 0.02, ..light };
         let r = |p: &ModelParams, nm| model_reflectance(p, nm, 3.0);
         let blue = r(&dark, 450.0) / r(&light, 450.0);

@@ -7,7 +7,28 @@
 
 use crate::hw::{N_CH, N_DET, N_LED, RHO_MM};
 use crate::m;
-use crate::optics::{model_reflectance_band, Band, ModelParams};
+use crate::lut::Lut;
+use crate::optics::{model_reflectance_band, model_reflectance_band_lut, reference_reflectance, Band, ModelParams, T_EPI_ASSUMED_MM};
+
+/// Forward model the fit inverts.
+#[derive(Clone, Copy, Debug)]
+pub enum Model<'a> {
+    /// Algorithm C: two-layer diffusion model, 6 parameters incl. the near/far path ratio.
+    Diffusion,
+    /// Algorithm D: Monte Carlo lookup table. The 6th parameter is the
+    /// epidermal thickness instead of the path ratio (oblique epidermal paths
+    /// are already in the MC photons; how they depend on thickness is in the table).
+    Lut(&'a Lut<'a>),
+}
+
+/// Algorithm D's 6th parameter is ln(t_epi / T_EPI_D_CENTRE).
+pub const T_EPI_D_CENTRE: f32 = 0.07;
+/// Its "prior" (σ = 100 in ln t) is effectively none; the table's 0.04–0.10 mm
+/// range bounds the parameter. The data constrain thickness only weakly: on
+/// noiseless round trips (tests/mc_lut.rs) a prior of σ = 0.3 or even σ = 1
+/// outweighed them, pinned the fit at 0.070 mm and left up to 2.5 µmol/L of
+/// bilirubin error; without it the error was ≤ 1.4 µmol/L.
+const PRIOR_LN_TEPI_SIGMA: f32 = 100.0;
 
 pub const NP: usize = 6;
 const N_PRIOR: usize = 3;
@@ -48,34 +69,50 @@ fn sigmoid(x: f32) -> f32 {
     1.0 / (1.0 + m::exp(-x))
 }
 
-fn clamp_x(x: &mut [f32; NP]) {
+fn clamp_x(model: Model, x: &mut [f32; NP]) {
     x[0] = clamp(x[0], -11.5, -2.3); // m_mel 1e-5 .. 0.1 mm
     x[1] = clamp(x[1], -6.9, -1.6); // f_blood 0.001 .. 0.2
     x[2] = clamp(x[2], -4.0, 4.0); // SO2 0.018 .. 0.982
     x[3] = clamp(x[3], -1.0, 20.0); // bilirubin -50 .. 1000 µM (negative allowed: no bias at 0)
     x[4] = clamp(x[4], -0.7, 2.7); // a_scat 0.5 .. 15 mm^-1
-    x[5] = clamp(x[5], -0.4, 0.9); // near/far path ratio 0.67 .. 2.5
+    x[5] = match model {
+        Model::Diffusion => clamp(x[5], -0.4, 0.9), // near/far path ratio 0.67 .. 2.5
+        // epidermal thickness within the table: t.start .. t.start + (n-1)·step
+        Model::Lut(l) => clamp(x[5], m::ln(l.t.start / T_EPI_D_CENTRE), m::ln(l.t.node(l.t.n - 1) / T_EPI_D_CENTRE)),
+    };
 }
 
-pub fn x_to_params(x: &[f32; NP]) -> ModelParams {
+pub fn x_to_params(model: Model, x: &[f32; NP]) -> ModelParams {
+    let (near_path, t_epi_mm) = match model {
+        Model::Diffusion => (m::exp(x[5]), T_EPI_ASSUMED_MM),
+        Model::Lut(_) => (1.0, T_EPI_D_CENTRE * m::exp(x[5])),
+    };
     ModelParams {
         m_mel_mm: m::exp(x[0]),
         f_blood: m::exp(x[1]),
         s_o2: sigmoid(x[2]),
         c_bili_um: x[3] * BILI_SCALE,
         a_scat: m::exp(x[4]),
-        near_path: m::exp(x[5]),
+        near_path,
+        t_epi_mm,
     }
 }
 
-fn residuals(x: &[f32; NP], bands: &[Band; N_LED], ln_meas: &[f32; N_CH], valid: &[bool; N_CH], r: &mut [f32; NR]) {
-    let p = x_to_params(x);
+fn residuals(model: Model, x: &[f32; NP], bands: &[Band; N_LED], ln_meas: &[f32; N_CH], valid: &[bool; N_CH], r: &mut [f32; NR]) {
+    let p = x_to_params(model, x);
     for led in 0..N_LED {
+        let k0 = led * N_DET;
+        let lut_r = match model {
+            Model::Lut(lut) if (0..N_DET).any(|d| valid[k0 + d]) => model_reflectance_band_lut(&p, &bands[led], lut),
+            _ => [0.0; N_DET],
+        };
         for det in 0..N_DET {
-            let k = led * N_DET + det;
+            let k = k0 + det;
             r[k] = if valid[k] {
-                let path = if det == 0 { p.near_path } else { 1.0 };
-                let model = model_reflectance_band(&p, &bands[led], RHO_MM[det], path);
+                let model = match model {
+                    Model::Diffusion => model_reflectance_band(&p, &bands[led], RHO_MM[det], if det == 0 { p.near_path } else { 1.0 }),
+                    Model::Lut(_) => lut_r[det],
+                };
                 ln_meas[k] - m::ln(if model > 1e-30 { model } else { 1e-30 })
             } else {
                 0.0
@@ -84,7 +121,10 @@ fn residuals(x: &[f32; NP], bands: &[Band; N_LED], ln_meas: &[f32; N_CH], valid:
     }
     r[N_CH] = (x[1] - PRIOR_LN_FBLOOD) / PRIOR_SIGMA;
     r[N_CH + 1] = (x[2] - PRIOR_LOGIT_SO2) / PRIOR_SIGMA;
-    r[N_CH + 2] = x[5] / PRIOR_LN_PATH_SIGMA;
+    r[N_CH + 2] = x[5] / match model {
+        Model::Diffusion => PRIOR_LN_PATH_SIGMA,
+        Model::Lut(_) => PRIOR_LN_TEPI_SIGMA,
+    };
 }
 
 fn cost(r: &[f32; NR]) -> f32 {
@@ -124,11 +164,11 @@ fn solve(mut a: [[f32; NP]; NP], mut b: [f32; NP]) -> Option<[f32; NP]> {
     Some(x)
 }
 
-fn lm(x0: [f32; NP], bands: &[Band; N_LED], ln_meas: &[f32; N_CH], valid: &[bool; N_CH]) -> ([f32; NP], f32, u32) {
+fn lm(model: Model, x0: [f32; NP], bands: &[Band; N_LED], ln_meas: &[f32; N_CH], valid: &[bool; N_CH]) -> ([f32; NP], f32, u32) {
     let mut x = x0;
-    clamp_x(&mut x);
+    clamp_x(model, &mut x);
     let mut r = [0.0f32; NR];
-    residuals(&x, bands, ln_meas, valid, &mut r);
+    residuals(model, &x, bands, ln_meas, valid, &mut r);
     let mut c = cost(&r);
     let mut lambda = 1e-2f32;
     let mut iters = 0;
@@ -142,7 +182,7 @@ fn lm(x0: [f32; NP], bands: &[Band; N_LED], ln_meas: &[f32; N_CH], valid: &[bool
             let mut xh = x;
             xh[j] += h;
             let mut rh = [0.0f32; NR];
-            residuals(&xh, bands, ln_meas, valid, &mut rh);
+            residuals(model, &xh, bands, ln_meas, valid, &mut rh);
             for i in 0..NR {
                 jac[i][j] = (rh[i] - r[i]) / h;
             }
@@ -174,9 +214,9 @@ fn lm(x0: [f32; NP], bands: &[Band; N_LED], ln_meas: &[f32; N_CH], valid: &[bool
             for k in 0..NP {
                 xn[k] += step[k];
             }
-            clamp_x(&mut xn);
+            clamp_x(model, &mut xn);
             let mut rn = [0.0f32; NR];
-            residuals(&xn, bands, ln_meas, valid, &mut rn);
+            residuals(model, &xn, bands, ln_meas, valid, &mut rn);
             let cn = cost(&rn);
             if cn < c {
                 let gain = c - cn;
@@ -199,9 +239,25 @@ fn lm(x0: [f32; NP], bands: &[Band; N_LED], ln_meas: &[f32; N_CH], valid: &[bool
     (x, c, iters)
 }
 
-/// Fit the model to calibrated reflectances `r_meas[led * N_DET + det]` (mm⁻²).
-/// Non-positive entries are treated as missing channels.
+/// Algorithm C: fit the diffusion model to calibrated reflectances
+/// `r_meas[led * N_DET + det]` (mm⁻²). Non-positive entries are treated as missing channels.
 pub fn fit_spectrum(r_meas: &[f32; N_CH]) -> FitResult {
+    fit_spectrum_with(Model::Diffusion, r_meas)
+}
+
+/// Algorithm D: fit the Monte Carlo lookup-table model. `r_meas` is the same
+/// calibrated reflectance the firmware computes for C, i.e. referenced to the
+/// diffusion model of the white cap; it is re-referenced here to the cap's MC
+/// reflectance stored in the table (the cap's optical properties are ASSUMED known).
+pub fn fit_spectrum_lut(r_meas: &[f32; N_CH], lut: &Lut) -> FitResult {
+    let r: [f32; N_CH] = core::array::from_fn(|k| {
+        let det = k % N_DET;
+        r_meas[k] * (lut.reference[det] / reference_reflectance(RHO_MM[det]))
+    });
+    fit_spectrum_with(Model::Lut(lut), &r)
+}
+
+pub fn fit_spectrum_with(model: Model, r_meas: &[f32; N_CH]) -> FitResult {
     let mut ln_meas = [0.0f32; N_CH];
     let mut valid = [false; N_CH];
     let mut n_valid = 0;
@@ -220,7 +276,7 @@ pub fn fit_spectrum(r_meas: &[f32; N_CH]) -> FitResult {
     let mut total_iters = 0;
     for &lm0 in STARTS_LN_MEL.iter() {
         let x0 = [lm0, PRIOR_LN_FBLOOD, PRIOR_LOGIT_SO2, 0.4, 1.1, 0.0];
-        let (x, c, it) = lm(x0, &bands, &ln_meas, &valid);
+        let (x, c, it) = lm(model, x0, &bands, &ln_meas, &valid);
         total_iters += it;
         if best.map_or(true, |b| c < b.1) {
             best = Some((x, c, it));
@@ -230,14 +286,14 @@ pub fn fit_spectrum(r_meas: &[f32; N_CH]) -> FitResult {
 
     // RMS over measured channels only (exclude priors).
     let mut r = [0.0f32; NR];
-    residuals(&x, &bands, &ln_meas, &valid, &mut r);
+    residuals(model, &x, &bands, &ln_meas, &valid, &mut r);
     let mut ss = 0.0;
     for k in 0..N_CH {
         ss += r[k] * r[k];
     }
     let rms = if n_valid > 0 { m::sqrt(ss / n_valid as f32) } else { f32::NAN };
     FitResult {
-        params: x_to_params(&x),
+        params: x_to_params(model, &x),
         rms,
         iters: total_iters,
         ok: n_valid >= NP + 2 && rms.is_finite() && rms < 0.2,
@@ -269,7 +325,7 @@ mod tests {
     fn solver_recovers_bilirubin_across_melanin() {
         for &m_mel in &[0.0008f32, 0.004, 0.010, 0.020] {
             for &c in &[0.0f32, 20.0, 40.0] {
-                check(ModelParams { m_mel_mm: m_mel, f_blood: 0.02, s_o2: 0.8, c_bili_um: c, a_scat: 3.5, near_path: 1.0 }, 0.5);
+                check(ModelParams { m_mel_mm: m_mel, f_blood: 0.02, s_o2: 0.8, c_bili_um: c, a_scat: 3.5, near_path: 1.0, t_epi_mm: T_EPI_ASSUMED_MM }, 0.5);
             }
         }
     }
@@ -284,7 +340,7 @@ mod tests {
         let mut worst = 0.0f32;
         for &m_mel in &[0.0008f32, 0.004, 0.010, 0.020] {
             for &(fb, so2) in &[(0.01f32, 0.6f32), (0.025, 0.7), (0.04, 0.95)] {
-                let truth = ModelParams { m_mel_mm: m_mel, f_blood: fb, s_o2: so2, c_bili_um: 20.0, a_scat: 3.5, near_path: 1.0 };
+                let truth = ModelParams { m_mel_mm: m_mel, f_blood: fb, s_o2: so2, c_bili_um: 20.0, a_scat: 3.5, near_path: 1.0, t_epi_mm: T_EPI_ASSUMED_MM };
                 let fit = fit_spectrum(&synth(&truth));
                 assert!(fit.ok);
                 worst = worst.max((fit.params.c_bili_um - 20.0).abs());

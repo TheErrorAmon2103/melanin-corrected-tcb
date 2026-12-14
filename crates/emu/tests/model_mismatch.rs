@@ -15,6 +15,7 @@ fn ln_mismatch(s: &Subject) -> Vec<f64> {
         c_bili_um: s.tissue_bili_um(),
         a_scat: s.a_scat,
         near_path: 1.0,
+        t_epi_mm: tcb_core::optics::T_EPI_ASSUMED_MM,
     };
     let mut out = Vec::new();
     for led in 0..N_LED {

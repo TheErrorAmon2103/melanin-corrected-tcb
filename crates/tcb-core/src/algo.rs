@@ -8,9 +8,12 @@
 //!   idea behind dual-optical-path meters).
 //! * **C – spectral two-layer fit (this project).** Six wavelengths incl. a
 //!   red/NIR melanin anchor, two distances, physical model inversion
-//!   ([`crate::fit`]).
+//!   ([`crate::fit`]) of a diffusion-theory model.
+//! * **D – spectral Monte Carlo fit.** Same measurement and solver, but the
+//!   forward model is a lookup table computed from a three-layer Monte Carlo
+//!   skin model ([`crate::lut`]), and the epidermal thickness is fitted.
 //!
-//! All three map their raw index to TSB (mg/dL) with a linear factory
+//! All four map their raw index to TSB (mg/dL) with a linear factory
 //! calibration stored in NVM. For a fair comparison the calibration is fitted
 //! **on light-skinned subjects only**, the way a device would be if its
 //! development cohort lacked dark-skinned newborns.
@@ -72,13 +75,14 @@ pub struct Calibration {
     pub a: Linear,
     pub b: Linear,
     pub c: Linear,
+    pub d: Linear,
 }
 
 impl Calibration {
     /// Decode from NVM words; `None` if the magic is missing.
     pub fn from_nvm(words: &[u32]) -> Option<Self> {
         use crate::hw::nvm::*;
-        if words.len() <= W_ICPT_C || words[W_MAGIC] != MAGIC {
+        if words.len() <= W_ICPT_D || words[W_MAGIC] != MAGIC {
             return None;
         }
         let f = |i: usize| f32::from_bits(words[i]);
@@ -86,6 +90,7 @@ impl Calibration {
             a: Linear { slope: f(W_SLOPE_A), intercept: f(W_ICPT_A) },
             b: Linear { slope: f(W_SLOPE_B), intercept: f(W_ICPT_B) },
             c: Linear { slope: f(W_SLOPE_C), intercept: f(W_ICPT_C) },
+            d: Linear { slope: f(W_SLOPE_D), intercept: f(W_ICPT_D) },
         })
     }
 
@@ -93,13 +98,15 @@ impl Calibration {
         use crate::hw::nvm::*;
         let mut w = [0u32; crate::hw::map::NVM_WORDS];
         w[W_MAGIC] = MAGIC;
-        w[W_VERSION] = 1;
+        w[W_VERSION] = 2;
         w[W_SLOPE_A] = self.a.slope.to_bits();
         w[W_ICPT_A] = self.a.intercept.to_bits();
         w[W_SLOPE_B] = self.b.slope.to_bits();
         w[W_ICPT_B] = self.b.intercept.to_bits();
         w[W_SLOPE_C] = self.c.slope.to_bits();
         w[W_ICPT_C] = self.c.intercept.to_bits();
+        w[W_SLOPE_D] = self.d.slope.to_bits();
+        w[W_ICPT_D] = self.d.intercept.to_bits();
         w
     }
 }

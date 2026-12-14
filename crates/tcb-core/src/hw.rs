@@ -39,7 +39,8 @@ pub const CORE_HZ: u32 = 64_000_000;
 /// Memory map.
 pub mod map {
     pub const RAM_BASE: u32 = 0x8000_0000;
-    pub const RAM_SIZE: u32 = 512 * 1024;
+    /// 2 MiB: room for the 0.6 MB Monte Carlo lookup table (flash on a real meter).
+    pub const RAM_SIZE: u32 = 2048 * 1024;
 
     pub const UART_BASE: u32 = 0x1000_0000;
     /// write: transmit one byte
@@ -94,6 +95,8 @@ pub mod nvm {
     pub const W_ICPT_B: usize = 5;
     pub const W_SLOPE_C: usize = 6;
     pub const W_ICPT_C: usize = 7;
+    pub const W_SLOPE_D: usize = 8;
+    pub const W_ICPT_D: usize = 9;
 }
 
 /// Result mailbox layout (word indices). Floats are stored as raw f32 bits.
@@ -122,6 +125,18 @@ pub mod res {
     /// 12 u32: gain code used per channel
     pub const GAIN_CODE: usize = 32;
 
+    // Algorithm D (Monte Carlo lookup-table fit), f32 unless noted.
+    pub const C_BILI_D: usize = 48;
+    pub const TSB_D: usize = 49;
+    pub const FIT_D_RMS: usize = 50;
+    /// u32
+    pub const FIT_D_ITERS: usize = 51;
+    /// u32: cycles spent in fit D
+    pub const FIT_D_CYCLES: usize = 52;
+    pub const M_MEL_D: usize = 53;
+    pub const T_EPI_D: usize = 54;
+    pub const A_SCAT_D: usize = 55;
+
     pub const ST_DONE: u32 = 1 << 0;
     pub const ST_SATURATED: u32 = 1 << 1;
     pub const ST_FIT_FAILED: u32 = 1 << 2;
@@ -131,4 +146,6 @@ pub mod res {
     /// algorithm A / B could not produce a reading (its channels were dropped)
     pub const ST_A_INVALID: u32 = 1 << 5;
     pub const ST_B_INVALID: u32 = 1 << 6;
+    /// algorithm D's fit did not converge to an acceptable residual
+    pub const ST_FIT_D_FAILED: u32 = 1 << 7;
 }

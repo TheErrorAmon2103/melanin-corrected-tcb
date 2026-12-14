@@ -122,7 +122,99 @@ diffusion model assumes. So melanin attenuates more than that model predicts,
 and the effect grows with melanin. The diffusion truth's "path factors" were a
 hand-made stand-in for this; the MC simulates it directly.
 
-## 4. What is still NOT verified
+## 4. Monte Carlo lookup table in the firmware (algorithm D)
+
+Algorithm D runs the same Levenberg–Marquardt fit as C, but its forward model
+is a table of ln R computed from the Monte Carlo skin library instead of the
+diffusion dipole (`crates/tcb-core/src/lut.rs`, built by
+`crates/emu/src/mc_lut.rs`, `make lut`).
+
+**Table.** For each detector, ln R over:
+
+| Axis | Nodes | Interpolation |
+|---|---|---|
+| epidermal thickness | 0.04, 0.07, 0.10 mm (the library's) | linear |
+| μs′ | the library's 8 values, 0.9–7.5 mm⁻¹ | Catmull–Rom in ln μs′ |
+| epidermal optical depth | 24, uniform in ln(OD + 0.1), 0.002–8 | Catmull–Rom |
+| dermal μa | 26, log-spaced 0.02–30 mm⁻¹ | Catmull–Rom |
+| fat μa | 10, log-spaced 0.01–5 mm⁻¹ | linear |
+
+That is 299 520 entries stored as i16 (ln R × 500): 599 KB, compiled into the
+firmware with `include_bytes!` (on a real meter it would sit in flash). Each entry is the exact
+re-weighting of the stored photons of one library node. The virtual MCU's
+memory was raised from 512 KB to 2 MB to hold it.
+
+The firmware interpolates in fixed point: Q24 weights and i32 × i32 → i64
+products, because the RV32IM core has no FPU. Integer arithmetic gives the same
+answer on host and MCU, and the sweeps' lock-step check confirms
+bit-identical results for both C and D.
+
+The fitted parameters are melanin, blood, SO₂, bilirubin, scattering and
+**epidermal thickness**, which replaces C's near/far path ratio. The fat
+layer's absorption (0.01 mm⁻¹ + 0.5% blood + bilirubin) and the dermal thickness, g and n are those
+of the nominal MC skin: the firmware has to assume them.
+
+`tests/mc_lut.rs`:
+
+| Check | Result |
+|---|---|
+| Committed table equals a rebuild from the library | byte-identical |
+| Interpolation over the absorption axes vs exact re-weighting of the same photons (600 random points with ln R > −20, i.e. above the ADC floor) | \|Δ ln R\| median 0.0006, 95th percentile 0.0029, max 0.018 |
+| Interpolation in μs′, vs nodes simulated directly halfway between table nodes (independent photons; 5 μs′ × 3 absorption cases × 2 detectors) | 29 of 30 within 3 SE; worst +1.5 % (3.2 SE, 850 nm light, near detector) |
+| Interpolation in thickness, vs direct nodes at 0.055 and 0.085 mm (36 cases) | all within 3 SE; worst +1.8 % (2.6 SE) |
+| Weakest channel in both tests (450 nm, dark skin, far detector, R ≈ 10⁻⁷–10⁻⁸ mm⁻², 11 cases) | 9 of 11 errors negative, −19 % at worst (2.2 SE): probably a small under-estimate where the MC data are noisiest |
+| Noiseless round trip, the table's own photons (library "mc"), 12 subjects: melanosome 3–43 %, thickness 0.05–0.09 mm, TSB 5–25 | worst tissue-bilirubin error 1.43 µmol/L |
+| Same, **independent photons** (library "mc-b") | worst 2.45 µmol/L (≈ 1.2 mg/dL serum at k = 0.12) |
+| Firmware vs host, both fits, 3 skin tones | bit-identical |
+
+The truth library also interpolates linearly in thickness, so the sweeps
+cannot see the thickness-interpolation error; the direct-node test above is
+its only check.
+
+**Three things that went wrong on the way:**
+
+1. **Fixed epidermal thickness.** The first table held only the 0.07 mm nodes
+   and used any thickness through its optical depth μa·t. Measured against the
+   library's 0.04 and 0.10 mm nodes, that assumption was off by up to
+   **0.67 in ln R** (a factor of 2; 450 nm, light skin, far detector, 0.04 mm).
+   Same optical depth in a thinner layer is not the same skin: diffuse
+   photons travel sideways through the top tenth of a millimetre, and a thin
+   epidermis puts dermis there instead. Thickness became a table axis and a fit
+   parameter. This is also why the two-layer diffusion model's "epidermis = attenuator"
+   picture fails under MC truth.
+2. **Linear interpolation was too coarse.** With linear steps in optical
+   depth (0.5) and dermal ln μa (0.38), the 95th-percentile error was 0.058
+   and the maximum 0.091. A first μs′ test also failed (+4 %), and that turned
+   out to be optical-depth interpolation at light skin, not μs′. Catmull–Rom on
+   both axes cut the errors to the values in the table above.
+3. **A thickness prior that the data could not overrule.** With a prior of
+   σ = 0.3 (and even σ = 1) in ln t, the fit stayed at 0.070 mm whatever the
+   true thickness, because the data constrain it only weakly. The noiseless
+   error was up to 2.6 µmol/L. Without the prior (the table's range bounds it),
+   fitted thicknesses follow the truth (0.042–0.099 for 0.05–0.09) and the worst error was 1.4 µmol/L.
+
+**Independent truths for the sweeps.** Grading D on the photons its table came
+from would test the arithmetic, not the model. The sweeps therefore also use:
+
+* `mc-b`: same skin structure, **independent seed** (77 000 001 vs 20 261 213).
+* `mc-alt`: **different structure**: dermis 0.9 mm (not 1.2), g = 0.85 (not 0.8),
+  fat μs′ ratio 0.5 (not 0.4), fat μa 0.02 + 1% blood (not 0.01 + 0.5%). D's
+  table does not know about any of this.
+
+**Diffusion truth.** D's table cannot fit reflectances from the diffusion
+truth: median residual 0.19–0.38 in ln R (C fits them at 0.014–0.042), above
+D's 0.2 limit, so 861 of 1,000 babies are flagged with no reading. The reverse
+also holds: C's residual on MC truth is 0.09–0.18 against D's 0.013–0.016.
+This measures how far the two physics models are apart. It does not say which
+one is closer to real skin.
+
+**Compute.** Fit D costs roughly 0.3–0.9 billion cycles, about 4–14 s on the assumed
+64 MHz soft-float core; the median over the MC sweeps is 485–505 million
+cycles, 7.6–7.9 s (C: about 188 million, 2.9 s). About 85 % of D's time is the table
+interpolation (`examples/profile.rs`). A core with an FPU, or analytic
+Jacobians, would cut this a lot.
+
+## 5. What is still NOT verified
 
 * **The neonatal skin parameters.** Layer thicknesses, scattering, g, fat
   composition and the tissue/serum bilirubin ratio are assumptions.
